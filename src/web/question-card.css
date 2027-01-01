@@ -1,0 +1,358 @@
+/* What waits for the author, docked above the composer. px only: the root
+ * font size is 11px. */
+.activity-panel:has(> .composer-wrap > .request-card.docked) {
+  container: question-panel / size;
+}
+
+/* Reserve space for the thread. When even the controls cannot fit together,
+ * scroll the questions and composer as a unit inside the panel. */
+.composer-wrap:has(> .request-card.docked) {
+  min-height: 0;
+  max-height: 80%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.request-card.docked {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 760px;
+  max-height: clamp(200px, 50cqh, 420px);
+  margin: 0 auto 8px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  border-radius: 16px;
+  background: var(--raised);
+}
+
+/* A wide bottom dock has room beside the question for the composer. */
+@container question-panel (min-width: 800px) and (max-height: 400px) {
+  .activity-panel > .composer-wrap {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    align-items: start;
+    padding-block: 4px;
+  }
+
+  .composer-wrap > :not(.sr-only) {
+    grid-column: 2;
+    width: 100%;
+  }
+
+  .composer-wrap > .request-card.docked {
+    grid-area: 1 / 1 / span 4; /* connection, notice, composer and hint */
+    max-height: max(120px, 80cqh - 8px);
+    margin-bottom: 0;
+    gap: 4px;
+    padding: 6px 10px;
+  }
+}
+
+.request-card.docked > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.request-card.docked h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.request-card.docked .button-row {
+  flex: none;
+}
+
+/* A long question scrolls here; its buttons stay in reach. */
+.request-card .request-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 1px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.request-body > p {
+  margin: 0 0 8px;
+}
+
+.request-body > pre {
+  margin: 0;
+}
+
+.request-waiting,
+.question-steps {
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.question-steps {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.question-steps .icon-button {
+  width: 24px;
+  height: 24px;
+  color: var(--text-2);
+}
+
+.request-card .question-text p {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.request-card .question-text > :last-child {
+  margin-bottom: 0;
+}
+
+.answer-options .answer-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color .12s, background-color .12s;
+}
+
+.answer-options .answer-option:hover:not(:has(:disabled), :disabled) {
+  border-color: var(--line-strong);
+}
+
+.answer-options .answer-option.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
+.answer-options .answer-option:is(:focus-visible, :has(:focus-visible)) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.answer-option > input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 2px 0 0;
+  padding: 0;
+  flex: none;
+  accent-color: var(--primary);
+  outline: none;
+}
+
+.answer-text {
+  -webkit-user-select: text;
+  user-select: text;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.answer-text .katex {
+  font-size: 1.05em;
+}
+
+.answer-key {
+  -webkit-user-select: none;
+  user-select: none;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* Size both states to the full shortcut so focus can't rewrap the options. */
+.answer-key::before,
+.answer-key > span {
+  grid-area: 1 / 1;
+}
+
+.answer-key::before {
+  content: attr(data-modified);
+  visibility: hidden;
+}
+
+.composer-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 760px;
+  margin: 0 auto 4px;
+  padding: 0 4px 0 12px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.composer-notice > span:not(.spinner) {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-notice .spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+/* A finished turn's steps, as one line above its answer. */
+.turn-process {
+  align-self: stretch;
+  max-width: 100%;
+  margin: 0 0 4px;
+}
+
+.turn-process > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  min-height: 24px;
+  margin-inline-start: -6px;
+  padding: 3px 8px 3px 6px;
+  border-radius: var(--r);
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+
+.turn-process > summary::-webkit-details-marker {
+  display: none;
+}
+
+.turn-process > summary:hover {
+  background: var(--bg-muted);
+  color: var(--text-2);
+}
+
+.turn-process > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.turn-process > summary > svg {
+  flex: none;
+  transition: transform .15s;
+}
+
+.turn-process[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.turn-process-items {
+  margin: 4px 0 12px 6px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.turn-process + .message,
+.answered-questions + .message {
+  margin-top: 10px;
+}
+
+.answered-questions {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.answered-questions > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-3);
+}
+
+.answered-questions dl {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.answered-questions dt {
+  color: var(--text-2);
+}
+
+.answered-questions dd {
+  margin: 1px 0 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .request-card.docked .answer-option {
+    min-height: 44px;
+    padding-block: 11px;
+    font-size: 13px;
+  }
+
+  .request-card.docked .question-steps .icon-button {
+    width: 44px;
+  }
+
+  .turn-process > summary {
+    min-height: 36px;
+  }
+
+  .composer-notice > .button {
+    min-height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
+  .answer-key {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-process > summary,
+  .turn-process > summary > svg,
+  .answer-options .answer-option {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .request-card.docked {
+    border-color: CanvasText;
+  }
+
+  .answer-options .answer-option.selected {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+  }
+
+  .answer-key {
+    border: 1px solid CanvasText;
+  }
+}

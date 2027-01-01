@@ -117,6 +117,16 @@ export function collectLicenses(root = projectRoot): LicenseNotice[] {
   return [...packages.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
+/** Papilot's licence and every third-party notice as one text file, for a build with no page to list them on. */
+export function licenseNotices(root = projectRoot): string {
+  const rule = `\n\n${'='.repeat(72)}\n\n`;
+  const info = appInfo(root);
+  return [`Papilot ${info.version} (${info.license})\n${info.repository}\n\n${info.licenseText}`, ...collectLicenses(root).map(notice => [
+    `${notice.name}${notice.version ? ` ${notice.version}` : ''}${notice.license ? ` (${notice.license})` : ''}`, notice.url,
+    ...notice.notices.map(file => `\n--- ${file.name} ---\n\n${file.text}`),
+  ].join('\n'))].join(rule) + '\n';
+}
+
 // License text is a separate, on-demand chunk; it is available offline in packaged builds.
 export function licenseInfoPlugin(): Plugin {
   return {

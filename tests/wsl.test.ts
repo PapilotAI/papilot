@@ -131,7 +131,11 @@ for (const shutdown of ['message', 'pipe closed']) test(`WSL bridge runs the rea
   }
 });
 
-for (const updating of [false, true]) test(`WSL stops a timed-out candidate before ${updating ? 'rolling back an update' : 'falling back on startup'}`, { skip: process.platform === 'win32', timeout: 20000 }, async () => {
+for (const { updating, health } of [
+  { updating: false, health: false },
+  { updating: true, health: false },
+  { updating: false, health: true },
+]) test(`WSL stops a candidate that ${health ? 'failed health verification' : 'timed out'} before ${updating ? 'rolling back an update' : 'falling back on startup'}`, { skip: process.platform === 'win32', timeout: 20000 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-wsl-timeout-')), root = process.cwd();
   const id = 'd'.repeat(64), fingerprint = 'e'.repeat(64), base = path.join(home, '.local/share/papilot-desktop');
   const runtime = path.join(base, 'runtime', id), data = path.join(base, 'data'), bundle = path.join(runtime, 'server');
@@ -139,12 +143,14 @@ for (const updating of [false, true]) test(`WSL stops a timed-out candidate befo
   const write = (file: string, value: unknown) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
   const module = JSON.stringify(pathToFileURL(path.join(root, 'desktop/runtime.ts')).href);
   write(path.join(runtime, 'bridge/package.json'), { type: 'module' });
-  // Shorten only the fixture candidate's ready deadline. Processes, shutdown,
-  // fallback and database rollback all use the production implementation.
-  write(path.join(runtime, 'bridge/runtime.js'), `export * from ${module}; import {startBackend as start} from ${module};
+  // Trigger the fixture timeout after the busy signal, independent of how
+  // long Node takes to start. Health verification uses the real ready channel.
+  write(path.join(runtime, 'bridge/runtime.js'), health ? `export * from ${module};` : `export * from ${module}; import {startBackend as start} from ${module};
     export function startBackend(options) { const backend=start(options); if (!options.root.includes('timeout-layer')) return backend;
-      let timer; const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('fixture ready timeout')),1500)});
-      return {...backend,ready:Promise.race([backend.ready,deadline]).finally(()=>clearTimeout(timer))}; }`);
+      const deadline=new Promise((_,reject)=>backend.child.on('message',m=>{
+        if(m.type==='papilot:keep-awake') reject(new Error('fixture ready timeout'));
+      }));
+      return {...backend,ready:Promise.race([backend.ready,deadline])}; }`);
   write(path.join(runtime, 'ready.json'), {});
   write(path.join(bundle, 'package.json'), { name: 'papilot', version: '0.9.0', type: 'module' });
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(bundle, 'node_modules'), 'dir');
@@ -163,8 +169,13 @@ for (const updating of [false, true]) test(`WSL stops a timed-out candidate befo
     write(path.join(layer, 'src/server/start.ts'), `import fs from 'node:fs';import path from 'node:path';
     const data=process.env.PAPILOT_DATA;fs.writeFileSync(path.join(data,'candidate.pid'),String(process.pid));
     fs.writeFileSync(path.join(data,'papilot.sqlite'),'candidate changed database');
+    fs.writeFileSync(path.join(data,'heartbeat'),'x');
     setInterval(()=>fs.appendFileSync(path.join(data,'heartbeat'),'x'),50);
-    process.on('message',m=>{if(m.type==='papilot:shutdown') {fs.writeFileSync(path.join(data,'stopped'),'yes');process.exit(0);}});`);
+    process.on('message',m=>{if(m.type==='papilot:shutdown') {fs.writeFileSync(path.join(data,'stopped'),'yes');process.exit(0);}});
+    process.send({type:'papilot:keep-awake',active:true});
+    ${health ? `import http from 'node:http';
+      const server=http.createServer((req,res)=>res.end(JSON.stringify({desktopInstance:'wrong-instance'})));
+      server.listen(0,'127.0.0.1',()=>process.send({type:'papilot:ready',url:'http://127.0.0.1:'+server.address().port}));` : ''}`);
   };
   if (!updating) makeLayer();
   const active = { root: layer, version: '0.9.1', installer: '0.9.0', phase: 'active' };
@@ -176,16 +187,22 @@ for (const updating of [false, true]) test(`WSL stops a timed-out candidate befo
   let out = '', err = '', candidate = 0;
   child.stdout.on('data', chunk => { out += chunk; }); child.stderr.on('data', chunk => { err += chunk; });
   const messages = () => out.split('\n').filter(line => line.startsWith('PAPILOT_CONTROL:')).map(line => JSON.parse(line.slice(16)));
+  const readyMessages = () => messages().filter(message => message.type === 'papilot:ready');
   const waitReady = async (count: number) => {
     const deadline = performance.now() + 10000;
-    while (messages().length < count && child.exitCode === null && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
-    assert.equal(messages().length, count, err || out || 'No ready message');
-    return messages()[count - 1];
+    while (readyMessages().length < count && child.exitCode === null && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(readyMessages().length, count, err || out || 'No ready message');
+    return readyMessages()[count - 1];
   };
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   try {
     let ready = await waitReady(1);
     if (updating) { makeLayer(); await fetch(ready.url + '/activate'); ready = await waitReady(2); }
+    assert.deepEqual(messages().slice(-3), [
+      { type: 'papilot:keep-awake', active: true },
+      { type: 'papilot:keep-awake-reset' },
+      { ...ready, keepAwake: false },
+    ]);
     candidate = Number(fs.readFileSync(path.join(data, 'candidate.pid'), 'utf8'));
     assert.equal(alive(candidate), false, 'The candidate must exit before the fallback becomes ready');
     assert.equal(fs.readFileSync(path.join(data, 'stopped'), 'utf8'), 'yes');

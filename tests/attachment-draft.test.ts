@@ -75,3 +75,18 @@ test('saved drafts accept arbitrary numbers of files without an artificial send 
   assert.equal(reopened.getSnapshot().files.length, 15);
   assert.equal(reopened.getSnapshot().blocked, false);
 });
+
+test('an upload under way and a failed one are told apart', async () => {
+  const { draft } = setup();
+  let finish!: (file: Attachment) => void;
+  const uploading = draft.add([file()], () => new Promise<Attachment>(resolve => { finish = resolve; }));
+  const state = () => { const { uploading, failed, blocked } = draft.getSnapshot(); return { uploading, failed, blocked }; };
+  assert.deepEqual(state(), { uploading: true, failed: false, blocked: true });
+  finish(uploaded); await uploading;
+  assert.deepEqual(state(), { uploading: false, failed: false, blocked: false });
+  await draft.add([file()], async () => { throw new Error('Offline'); });
+  assert.deepEqual(state(), { uploading: false, failed: true, blocked: true });
+  const retry = draft.upload(draft.getSnapshot().entries[1].key, () => new Promise<Attachment>(resolve => { finish = resolve; }));
+  assert.deepEqual(state(), { uploading: true, failed: false, blocked: true });
+  finish(uploaded); await retry;
+});

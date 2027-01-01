@@ -717,7 +717,7 @@ export function ReviewApp({
         const article = paper.current?.querySelector<HTMLElement>(
           `[data-stop="${index}"]`,
         );
-        if (article) reveal(article, "smooth");
+        if (article) reveal(article, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth");
         if (!focus || !article) return;
         if (guardToken !== undefined && (!document.hasFocus() || interactionToken.current !== guardToken || isEditableFocused())) return;
         programmaticFocus.current = true;
@@ -954,18 +954,23 @@ export function ReviewApp({
   }
   useEffect(() => {
     const choose = (event: Event) => {
-      const { file, line } = (event as CustomEvent<SelectSource>).detail;
+      const { file, line, end } = (event as CustomEvent<SelectSource>).detail;
       let best = -1, distance = Infinity;
       stops.forEach((stop, index) => stop.units.forEach((id) => {
         const unit = units.get(id);
         if (!unit || unit.file !== file) return;
         for (const [from, to] of unitLines(unit)) {
-          const away = line < from ? from - line : line >= Math.max(to, from + 1) ? line - Math.max(to, from + 1) + 1 : 0;
+          const last = (end ?? line + 1) - 1;
+          const away = last < from ? from - last : Math.max(0, line - Math.max(to, from + 1) + 1);
           if (away < distance) { distance = away; best = index; }
         }
       }));
       // Only a line in or right beside a change has one.
-      if (best < 0 || distance > 1 || best === current) return;
+      if (best < 0 || hiddenStopSet.has(best)) return;
+      if (end !== undefined) {
+        if (distance || !latest || previewing) return;
+        event.preventDefault();
+      } else if (distance > 1 || best === current) return;
       reached.current = "source";
       select(best, true, false);
     };

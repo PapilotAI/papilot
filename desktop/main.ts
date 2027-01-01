@@ -1,11 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, powerSaveBlocker, screen, session, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { backendEnvironment, desktopRelaunchOptions, layerFiles, refreshWindowsPath, startBackend, startServer, switchServer, writeJson, type Bundle } from './runtime.js';
 import { activateDesktopInstaller, createElectronFetch, detectDesktopInstall, openDownloadedInstaller, stageDesktopInstaller, type StagedInstaller } from './desktop-update.js';
 import { isUpdateCanceled } from './update-download.mjs';
-import { desktopNotifications } from './notifications.js';
+import { createPendingTaskSlot, desktopNotifications } from './notifications.js';
+import { attachBackendKeepAwake, desktopKeepAwake } from './keep-awake.js';
 import { chooseEnvironment } from './environment-window.js';
 import { readEnvironment, saveEnvironment, prepareWsl, startWsl, linuxPath, type Environment } from './wsl.js';
 import { overleafSignIn } from './overleaf-sign-in.js';
@@ -14,7 +15,7 @@ import { workspaceMicrophone } from './microphone.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
 import { isPopout, isZoom, popoutBounds, popoutPlaces, slimPopout, trafficLights } from './popout-windows.js';
-import { asBrowserBounds, BrowserAutomation, BrowserBridgeServer, BrowserManager, isValidBrowserKey, readSafeDownloadPdf, resolveSafeDownloadPath, type BrowserTabAction } from './browser/index.js';
+import { asBrowserBounds, BrowserAutomation, BrowserBridgeServer, BrowserManager, isBrowserZoomFactor, isValidBrowserKey, readSafeDownloadPdf, resolveSafeDownloadPath, type BrowserTabAction, type BrowserZoomDirection } from './browser/index.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
@@ -30,6 +31,8 @@ let browserBridge: BrowserBridgeServer | null = null;
 let backend: ReturnType<typeof startBackend> | Awaited<ReturnType<typeof startWsl>> | undefined;
 let environment: Environment = { kind: 'native' };
 let quitting = false, stopping = false, stopped = false, switching = false, origin = '';
+const keepAwake = desktopKeepAwake(powerSaveBlocker);
+const pendingOpenTask = createPendingTaskSlot();
 const notifications = desktopNotifications({
   supported: () => Notification.isSupported(),
   create: options => {
@@ -38,6 +41,7 @@ const notifications = desktopNotifications({
     return notification;
   },
   open: taskId => {
+    if (taskId) pendingOpenTask.set(taskId);
     showWindow();
     if (taskId) window?.webContents.send('papilot:open-task', taskId);
   },
@@ -69,6 +73,18 @@ function external(url: string) {
   try { if (['https:', 'http:'].includes(new URL(url).protocol)) void shell.openExternal(url); } catch { /* invalid link */ }
 }
 function zoom(direction: 'in' | 'out' | 'reset') {
+  const focusedTab = browser?.getFocusedTab();
+  if (focusedTab && browser) {
+    const next = browser.setZoom(focusedTab.projectId, focusedTab.tabId, direction);
+    window?.webContents.send('papilot:browser:shortcut', {
+      projectId: focusedTab.projectId,
+      tabId: focusedTab.tabId,
+      action: 'zoom',
+      direction,
+      zoomFactor: next.zoomFactor,
+    });
+    return;
+  }
   window?.webContents.send('papilot:zoom', direction);
 }
 // Ask the focused window's tabs before closing that window. This also
@@ -188,6 +204,7 @@ else {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     quitting = true;
+    keepAwake.close();
     browserBridge?.close();
     browserBridge = null;
     browserAutomation?.dispose();
@@ -246,6 +263,7 @@ else {
     });
     ipcMain.handle('papilot:open-environment', event => { if (process.platform === 'win32' && appPage(event)) openEnvironment(); });
     ipcMain.handle('papilot:take-new-paper', event => { if (!appPage(event)) return null; const choice = pendingTemplate; pendingTemplate = null; return choice; });
+    ipcMain.handle('papilot:take-open-task', event => (appPage(event) ? pendingOpenTask.take() : null));
     ipcMain.handle('papilot:current-environment', event => appPage(event) ? environment.kind === 'wsl' ? `WSL · ${environment.distribution}` : 'Windows' : '');
     if (process.platform === 'win32') {
       const saved = readEnvironment(data);
@@ -302,6 +320,16 @@ else {
       onDownloadChange: record => {
         if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
           window.webContents.send('papilot:browser:download', record);
+        }
+      },
+      onFindResult: result => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:find-result', result);
+        }
+      },
+      onShortcut: shortcut => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:shortcut', shortcut);
         }
       },
       onContextCapture: request => {
@@ -403,6 +431,31 @@ else {
         throw new Error('Invalid browser request.');
       }
       return browser.tabAction(projectId, tabId, action as BrowserTabAction);
+    });
+    ipcMain.handle('papilot:browser:find', (event, projectId: unknown, tabId: unknown, text: unknown, rawOptions: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId) || typeof text !== 'string') {
+        return 0;
+      }
+      const raw = rawOptions && typeof rawOptions === 'object' ? rawOptions as Record<string, unknown> : {};
+      return browser.findInPage(projectId, tabId, text, {
+        ...(typeof raw.forward === 'boolean' ? { forward: raw.forward } : {}),
+        ...(typeof raw.findNext === 'boolean' ? { findNext: raw.findNext } : {}),
+        ...(typeof raw.matchCase === 'boolean' ? { matchCase: raw.matchCase } : {}),
+      });
+    });
+    ipcMain.handle('papilot:browser:stop-find', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) return;
+      browser.stopFindInPage(projectId, tabId);
+    });
+    ipcMain.handle('papilot:browser:set-zoom', (event, projectId: unknown, tabId: unknown, zoomTarget: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) {
+        throw new Error('Invalid browser request.');
+      }
+      const validDirection = zoomTarget === 'in' || zoomTarget === 'out' || zoomTarget === 'reset';
+      if (!validDirection && !isBrowserZoomFactor(zoomTarget)) {
+        throw new Error('Invalid browser zoom target.');
+      }
+      return browser.setZoom(projectId, tabId, zoomTarget as number | BrowserZoomDirection);
     });
     ipcMain.handle('papilot:browser:set-layout', (event, rawLayout: unknown) => {
       if (!appPage(event) || !browser || !rawLayout || typeof rawLayout !== 'object') return;
@@ -571,6 +624,7 @@ else {
         env.PAPILOT_BROWSER_BRIDGE_URL = bridgeEndpoint.url;
         env.PAPILOT_BROWSER_BRIDGE_TOKEN = bridgeEndpoint.token;
       }
+      env.PAPILOT_DESKTOP_KEEP_AWAKE = '1';
       return env;
     };
     const isWorkspace = (contents: Electron.WebContents | null) => !!contents && !contents.isDestroyed() &&
@@ -645,9 +699,19 @@ else {
         })
         : startBackend({ node, root: folder, data, log, env: backendEnv(folder) });
       backend = next;
+      const detachKeepAwake = attachBackendKeepAwake(next.child, keepAwake, () => backend === next && !quitting);
       let url: string;
-      try { url = await next.ready; } catch (error) { await next.stop(); throw error; }
-      next.child.once('exit', () => { if (!quitting && !switching && backend === next) fatal('The local server stopped unexpectedly. Reopen Papilot to continue.'); });
+      try { url = await next.ready; } catch (error) {
+        detachKeepAwake();
+        if (backend === next) keepAwake.close();
+        await next.stop();
+        throw error;
+      }
+      next.child.once('exit', () => {
+        detachKeepAwake();
+        if (backend === next) keepAwake.close();
+        if (!quitting && !switching && backend === next) fatal('The local server stopped unexpectedly. Reopen Papilot to continue.');
+      });
       // The backend asks for installer staging or activation once ready/idle.
       next.child.on('message', message => {
         const request = message as Record<string, any> | null;

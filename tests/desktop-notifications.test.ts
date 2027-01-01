@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { desktopNotifications, type DesktopAlert } from '../desktop/notifications.ts';
+import { createPendingTaskSlot, desktopNotifications, type DesktopAlert } from '../desktop/notifications.ts';
+import { createTaskNavigation, resolvePendingOpenTask, startupTaskSelection } from '../src/web/pending-open-task.ts';
 
 const alert: DesktopAlert = { taskId: 'task-1', title: 'Review ready', body: 'Revise the abstract', sound: true };
 class FakeNotification extends EventEmitter {
@@ -79,4 +80,77 @@ test('pending sends settle on shutdown and retained notifications are bounded', 
   assert.equal(f.created[1].notification.closed, 1);
   f.service.close();
   assert.ok(f.created.every(item => item.notification.closed === 1));
+});
+
+test('cold-window pending open-task slot preserves latest notification click until consumed once', () => {
+  const slot = createPendingTaskSlot();
+  assert.equal(slot.peek(), null);
+  assert.equal(slot.take(), null);
+
+  // Invalid / empty IDs are ignored.
+  slot.set(null);
+  slot.set('');
+  slot.set('x'.repeat(201));
+  assert.equal(slot.peek(), null);
+
+  // Clicking a notification before the renderer mounts stores the task ID.
+  slot.set('task-cold-1');
+  assert.equal(slot.peek(), 'task-cold-1');
+  // Rapid second click replaces with the latest clicked task.
+  slot.set('task-cold-2');
+  assert.equal(slot.take(), 'task-cold-2');
+  // Consuming clears the slot so later reloads never re-open stale tasks.
+  assert.equal(slot.take(), null);
+  assert.equal(slot.peek(), null);
+});
+
+test('resolvePendingOpenTask waits until snapshot loads, opens matching tasks with project, and drops missing/deleting tasks', () => {
+  // Snapshot not loaded yet -> wait (do not drop!).
+  assert.deepEqual(resolvePendingOpenTask('task-42', null), { status: 'wait' });
+  assert.deepEqual(resolvePendingOpenTask('task-42', undefined), { status: 'wait' });
+
+  const tasks = [
+    { id: 'task-1', projectId: 'paper-a', status: 'done' },
+    { id: 'task-42', projectId: 'paper-b', status: 'waiting_input' },
+    { id: 'task-deleting', projectId: 'paper-a', status: 'deleting' },
+  ];
+
+  // Snapshot loaded and task exists -> open with its projectId.
+  assert.deepEqual(resolvePendingOpenTask('task-42', tasks), {
+    status: 'open',
+    taskId: 'task-42',
+    projectId: 'paper-b',
+  });
+
+  // Snapshot loaded and task is deleting or genuinely absent -> drop cleanly.
+  assert.deepEqual(resolvePendingOpenTask('task-deleting', tasks), { status: 'drop' });
+  assert.deepEqual(resolvePendingOpenTask('task-missing', tasks), { status: 'drop' });
+  assert.deepEqual(resolvePendingOpenTask(null, tasks), { status: 'drop' });
+});
+
+test('switching manuscripts during startup cancels a delayed notification even with no selected task', async () => {
+  const tasks = [{ id: 'task-cold', projectId: 'paper', status: 'done', archivedAt: 1 }];
+  let project = 'paper', selected = startupTaskSelection(tasks, '') ?? '';
+  let pending: string | null = null;
+  const nav = createTaskNavigation(id => { selected = id; }, id => { project = id; }, id => { pending = id; });
+  let release!: (id: string) => void;
+  const startup = nav.takeOpenTask(() => new Promise(resolve => { release = resolve; }));
+  nav.switchProject('second');
+  release('task-cold');
+  await startup;
+  assert.deepEqual([project, selected, pending], ['second', '', null]);
+
+  // A fresh notification is still accepted, and a manual page switch clears it.
+  await nav.takeOpenTask(async () => 'task-cold');
+  assert.equal(pending, 'task-cold');
+  nav.setSelected('');
+  assert.equal(pending, null);
+});
+
+test('startup marks only a real change to an unarchived task as automatic', () => {
+  const archived = { id: 'archived', archivedAt: 1 };
+  assert.equal(startupTaskSelection([], ''), null);
+  assert.equal(startupTaskSelection([archived], ''), null);
+  assert.equal(startupTaskSelection([{ id: 'first' }, { id: 'last' }, archived], ''), 'last');
+  assert.equal(startupTaskSelection([{ id: 'first' }], 'first'), null);
 });

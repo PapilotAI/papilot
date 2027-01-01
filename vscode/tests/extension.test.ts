@@ -289,6 +289,18 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.equal(openedResources.length, 2);
     assert.deepEqual(errors.splice(0), Array(3).fill('This resource is not available in this conversation.'));
     requestReply = { status: 200, text: '{}' };
+    // The chat bridge forwards only the selected task's read-only mention lookup.
+    const projectMentions = '/api/projects/project/manuscript/completions?mentions=1';
+    const mentions = projectMentions + '&taskId=task';
+    requests.length = 0;
+    assert.equal((await send({ type: 'api', route: mentions })).error, undefined);
+    for (const route of [projectMentions, mentions.replace('/project/', '/other/'), projectMentions + '&taskId=local-task',
+      mentions + '&taskId=local-task', mentions + '&mentions=1', mentions + '&document=..%2Foutside.tex',
+      projectMentions + '&taskId=..%2Ftask', mentions.replace('mentions=1', 'mentions=0')]) {
+      assert.match((await send({ type: 'api', route })).error, /not available in this view/, route);
+    }
+    assert.match((await send({ type: 'api', route: mentions, body: {} })).error, /not available in this view/);
+    assert.deepEqual(requests, [mentions]);
     const manualActions = [
       { type: 'api', route: '/api/tasks/task/manual-prompt' },
       { type: 'api', route: '/api/tasks/task/manual-reply', body: { reply: 'Revise the introduction' } },
@@ -299,10 +311,22 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.deepEqual(requests, manualActions.map(action => action.route));
     assert.match((await send({ ...manualActions[0], body: {} })).error, /not available in this view/);
     assert.match((await send({ ...manualActions[0], route: '/api/tasks/local-task/manual-prompt' })).error, /not available in this view/);
-    await commands.get('papilot.openTask')!(local);
+    const switching = commands.get('papilot.openTask')!(local);
+    await Promise.resolve(); // Run the registered command up to its first await (the project read).
+    assert.match(apiCalls.at(-1)!, /manuscript\?/);
+    const stale = await send({ type: 'api', route: '/api/tasks/task/messages', body: { text: 'Held message' } });
+    assert.equal(stale.code, 'inactiveTask');
+    assert.ok(stale.error);
+    await switching;
     assert.match((await send(manualActions[0])).error, /not available in this view/);
     assert.match((await send({ ...manualActions[0], route: '/api/tasks/local-task/manual-prompt' })).error, /not available in this view/);
     assert.equal(requests.length, manualActions.length);
+    snapshot = { ...snapshot, tasks: [preparing] };
+    await extension.refresh();
+    await commands.get('papilot.openTask')!(preparing);
+    assert.equal((await send({ type: 'api', route: projectMentions })).error, undefined);
+    assert.match((await send({ type: 'api', route: mentions })).error, /not available in this view/);
+    assert.equal(requests.at(-1), projectMentions);
   } finally {
     for (const item of subscriptions.toReversed()) item.dispose();
     delete fixture.papilotTest;

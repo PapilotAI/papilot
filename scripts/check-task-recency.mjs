@@ -150,6 +150,10 @@ try {
       await expect(pin(phone, older)).toHaveAttribute('aria-pressed', 'false');
     } finally { await phone.close(); }
 
+    // The phone's unpin was a background reorder on the desktop. Let its
+    // guard expire before checking desktop-initiated changes independently.
+    const desktopList = page.locator('.task-list');
+    await expect(desktopList).not.toHaveAttribute('data-shift-guarded', 'true');
     const selected = page.locator('[data-task="newer"] .task-link');
     await selected.click();
     await expect(selected).toHaveAttribute('aria-current', 'page');
@@ -161,6 +165,7 @@ try {
     await expect(pin(page, newer)).toBeFocused();
     await expect(pin(page, newer)).toHaveAttribute('aria-pressed', 'false');
     await expect(pin(page, newer)).toBeDisabled();
+    await expect(desktopList).not.toHaveAttribute('data-shift-guarded', 'true');
     const writesWhilePending = pinWrites.length;
     await page.keyboard.press('Enter');
     assert.equal(pinWrites.length, writesWhilePending);

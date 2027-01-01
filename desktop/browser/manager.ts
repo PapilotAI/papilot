@@ -19,19 +19,29 @@ import { attachDownloadHandler } from './downloads.js';
 import { BrowserProtocolError } from './protocol.js';
 import { BrowserDownloadStore, BrowserSessionStore } from './store.js';
 import {
+  applyIsolatedTabZoom,
   asBrowserFavicon,
   BROWSER_DEFAULT_HEIGHT,
   BROWSER_DEFAULT_WIDTH,
   BROWSER_PARTITION,
   BROWSER_TITLE_MAX,
+  clampBrowserZoom,
+  findBrowserText,
   isValidBrowserKey,
+  mergeBrowserFindResult,
   scaleBrowserBounds,
+  stepBrowserZoom,
   type BrowserBounds,
   type BrowserDownloadRecord,
+  type BrowserFindOptions,
+  type BrowserFindResult,
+  type BrowserFindState,
   type BrowserLoadState,
   type BrowserPanelLayout,
+  type BrowserShortcutEvent,
   type BrowserTabAction,
   type BrowserTabState,
+  type BrowserZoomDirection,
   type CreateTabOptions,
   type ProjectBrowserSnapshot,
 } from './types.js';
@@ -65,6 +75,8 @@ interface TabEntry {
   domReadyGeneration: number;
   completeGeneration: number;
   waiters: Set<LoadWaiter>;
+  findState: BrowserFindState | null;
+  activeFindRequestId: number | null;
 }
 
 export type BrowserContextCaptureRequest =
@@ -77,6 +89,8 @@ export interface BrowserManagerOptions {
   onProjectStateChange?: (snapshot: ProjectBrowserSnapshot) => void;
   onDownloadChange?: (record: BrowserDownloadRecord) => void;
   onContextCapture?: (request: BrowserContextCaptureRequest) => void;
+  onFindResult?: (result: BrowserFindResult) => void;
+  onShortcut?: (event: BrowserShortcutEvent) => void;
 }
 
 export interface BrowserTabLiveInfo {
@@ -150,6 +164,8 @@ export class BrowserManager {
           domReadyGeneration: -1,
           completeGeneration: -1,
           waiters: new Set(),
+          findState: null,
+          activeFindRequestId: null,
         };
         this.entries.set(tabId, entry);
         tabIds.push(tabId);
@@ -408,7 +424,7 @@ export class BrowserManager {
     entry.view = view;
     const contents = view.webContents;
     contents.setUserAgent(cleanUa);
-    contents.setZoomFactor(entry.state.zoomFactor);
+    applyIsolatedTabZoom(contents, entry.state.zoomFactor);
 
     this.attachWebContentsHandlers(entry, contents, browserSession, cleanUa);
     for (const listener of [...this.webContentsListeners]) {
@@ -505,6 +521,8 @@ export class BrowserManager {
     contents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace) return;
       entry.generation += 1;
+      entry.findState = null;
+      entry.activeFindRequestId = null;
       if (isAllowedBrowserUrl(url)) {
         entry.state = { ...entry.state, url, error: undefined };
         this.emitProjectState(entry.projectId);
@@ -517,6 +535,7 @@ export class BrowserManager {
         entry.restoreUrl = url;
         entry.state = { ...entry.state, url, favicon: undefined, error: undefined };
       }
+      applyIsolatedTabZoom(contents, entry.state.zoomFactor);
       syncHistoryFlags();
       this.persistTabPage(entry);
       this.settleLoadWaiters(entry);
@@ -549,6 +568,7 @@ export class BrowserManager {
         ...(title ? { title } : {}),
         loading: false,
       };
+      applyIsolatedTabZoom(contents, entry.state.zoomFactor);
       syncHistoryFlags();
       this.persistTabPage(entry);
       this.settleLoadWaiters(entry);
@@ -601,6 +621,67 @@ export class BrowserManager {
         entry.state = { ...entry.state, favicon };
         this.persistTabPage(entry);
         this.emitProjectState(entry.projectId);
+      }
+    });
+
+    contents.on('found-in-page', (_event, result) => {
+      if (entry.activeFindRequestId === null) return;
+      const merged = mergeBrowserFindResult(entry.findState, result, entry.activeFindRequestId);
+      if (!merged || merged === entry.findState) return;
+      entry.findState = merged;
+      this.options.onFindResult?.({
+        projectId: entry.projectId,
+        tabId: entry.tabId,
+        ...merged,
+      });
+    });
+
+    contents.on('zoom-changed', (_event, zoomDirection) => {
+      const direction: BrowserZoomDirection = zoomDirection === 'in' ? 'in' : 'out';
+      const next = this.setZoom(entry.projectId, entry.tabId, direction);
+      this.options.onShortcut?.({
+        projectId: entry.projectId,
+        tabId: entry.tabId,
+        action: 'zoom',
+        direction,
+        zoomFactor: next.zoomFactor,
+      });
+    });
+
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.alt) return;
+      const mod = process.platform === 'darwin' ? (input.meta && !input.control) : (input.control && !input.meta);
+      if (!mod) return;
+      const key = input.key.toLowerCase();
+      if (!input.shift && key === 'f') {
+        event.preventDefault();
+        const host = this.liveHost();
+        if (host && !host.webContents.isDestroyed()) host.webContents.focus();
+        this.options.onShortcut?.({
+          projectId: entry.projectId,
+          tabId: entry.tabId,
+          action: 'find',
+        });
+        return;
+      }
+      let direction: BrowserZoomDirection | null = null;
+      if (key === '=' || key === '+' || input.code === 'Equal' || input.code === 'NumpadAdd') {
+        direction = 'in';
+      } else if (key === '-' || key === '_' || input.code === 'Minus' || input.code === 'NumpadSubtract') {
+        direction = 'out';
+      } else if (!input.shift && (key === '0' || input.code === 'Digit0' || input.code === 'Numpad0')) {
+        direction = 'reset';
+      }
+      if (direction) {
+        event.preventDefault();
+        const next = this.setZoom(entry.projectId, entry.tabId, direction);
+        this.options.onShortcut?.({
+          projectId: entry.projectId,
+          tabId: entry.tabId,
+          action: 'zoom',
+          direction,
+          zoomFactor: next.zoomFactor,
+        });
       }
     });
   }
@@ -828,7 +909,7 @@ export class BrowserManager {
     const tabs: BrowserTabState[] = [];
     for (const tabId of project.tabIds) {
       const entry = this.entries.get(tabId);
-      if (entry) tabs.push({ ...entry.state });
+      if (entry) tabs.push({ ...entry.state, documentGeneration: entry.generation });
     }
     return { projectId, tabs, activeTabId: project.activeTabId };
   }
@@ -863,6 +944,8 @@ export class BrowserManager {
       domReadyGeneration: -1,
       completeGeneration: -1,
       waiters: new Set(),
+      findState: null,
+      activeFindRequestId: null,
     };
 
     this.entries.set(tabId, entry);
@@ -957,6 +1040,64 @@ export class BrowserManager {
       contents.reload();
     } else if (action === 'stop') {
       contents.stop();
+    }
+    return { ...entry.state };
+  }
+
+  getFocusedTab(): { projectId: string; tabId: string } | null {
+    for (const entry of this.entries.values()) {
+      if (!entry.state.visible) continue;
+      const view = this.liveView(entry);
+      if (view && view.webContents.isFocused()) {
+        return { projectId: entry.projectId, tabId: entry.tabId };
+      }
+    }
+    return null;
+  }
+
+  findInPage(projectId: string, tabId: string, text: string, options: BrowserFindOptions = {}): number {
+    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) return 0;
+    const entry = this.entries.get(tabId);
+    if (!entry || entry.projectId !== projectId) return 0;
+    if (!text) {
+      this.stopFindInPage(projectId, tabId);
+      return 0;
+    }
+    const view = this.liveView(entry);
+    if (!view) return 0;
+    if (options.findNext === true) {
+      entry.findState = null;
+    }
+    const requestId = findBrowserText(view.webContents, text, options);
+    entry.activeFindRequestId = requestId;
+    return requestId;
+  }
+
+  stopFindInPage(projectId: string, tabId: string): void {
+    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) return;
+    const entry = this.entries.get(tabId);
+    if (!entry || entry.projectId !== projectId) return;
+    entry.findState = null;
+    entry.activeFindRequestId = null;
+    const view = this.liveView(entry);
+    if (view) {
+      try { view.webContents.stopFindInPage('clearSelection'); } catch { /* ignore */ }
+    }
+  }
+
+  setZoom(projectId: string, tabId: string, target: number | BrowserZoomDirection): BrowserTabState {
+    const entry = this.requireProjectEntry(projectId, tabId);
+    const nextFactor = typeof target === 'number'
+      ? clampBrowserZoom(target)
+      : stepBrowserZoom(entry.state.zoomFactor, target);
+    const view = this.liveView(entry);
+    if (view) {
+      applyIsolatedTabZoom(view.webContents, nextFactor);
+    }
+    if (Math.abs(entry.state.zoomFactor - nextFactor) > 0.0001) {
+      entry.state = { ...entry.state, zoomFactor: nextFactor };
+      this.persistTabPage(entry);
+      this.emitProjectState(entry.projectId);
     }
     return { ...entry.state };
   }

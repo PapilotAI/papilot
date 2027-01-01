@@ -192,8 +192,17 @@ export async function startWsl(options: {
     let at;
     while ((at = pending.indexOf('\n')) >= 0) {
       const line = pending.slice(0, at); pending = pending.slice(at + 1);
-      if (line.startsWith('PAPILOT_CONTROL:')) { try { const value = JSON.parse(line.slice(16)); if (value?.type === 'papilot:ready') void verifyReady(value); else child.emit('message', value); } catch {} }
-      else log.write(line + '\n');
+      if (line.startsWith('PAPILOT_CONTROL:')) {
+        try {
+          const value = JSON.parse(line.slice(16));
+          if (value?.type === 'papilot:ready') void verifyReady(value);
+          else {
+            // Discard any outstanding reachability check for a detached backend.
+            if (value?.type === 'papilot:keep-awake-reset') generation++;
+            child.emit('message', value);
+          }
+        } catch {}
+      } else log.write(line + '\n');
     }
   });
   child.once('close', () => { controller.abort(); log.end(); });

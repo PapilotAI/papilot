@@ -1,3 +1,4 @@
+import { KeepAwakeController } from './keep-awake.ts';
 import { documentFormat, formatInstructions } from './paper-format.ts';
 import { documentOrigin } from './documents.ts';
 import { AgentToolBridge, agentToolError } from './agent-tool-bridge.ts';
@@ -21,7 +22,7 @@ import { formatBrowserResourcesPrompt, parseBrowserResources } from './browser-r
 import { Codex, RpcResponseError } from './codex.ts';
 import { taskAccessInstructions } from './task-permissions.ts';
 import { latexRepairInstructions } from './latex-repair.ts';
-import { AGENT_NAMES, AntigravityAgent, ClaudeAgent, GlmAgent, type AgentRuntime } from './agents.ts';
+import { AGENT_NAMES, PRIVATE_TURN_FAILURE, AntigravityAgent, ClaudeAgent, GlmAgent, type AgentRuntime } from './agents.ts';
 import { parseAllowedAgents } from './host-chrome.ts';
 import { ACP_PROFILES, AcpAgent } from './acp.ts';
 import { CursorAgent } from './cursor.ts';
@@ -52,14 +53,15 @@ import { LANGUAGES } from '../../engine/src/locales.ts';
 import { taskCaptionFrom, taskCaptionInstructions } from '../task-caption.ts';
 import { preparedNoteOptionsInstructions, readPreparedNoteOptions, savePreparedNoteOptions, prepareNoteComparisons } from './prepared-note-options.ts';
 import { assistantSummary, mergeDeclaredNoteLinks, noteLinksInstructions, readDeclaredNoteLinks } from './note-links.ts';
-import { notesInstructions, reviewNotesInstructions, summarizeNotes } from '../notes.ts';
+import { authorText, isNotesPrompt, messageNotes, notesInstructions, reviewNotesInstructions, summarizeNotes } from '../notes.ts';
 import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type GroupInstructions } from '../note-groups.ts';
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
-import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, hasUniqueQuestionIds, isSecretQuestion, questionOptions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
+import type { AgentQuestion, AnsweredQuestion, Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace, Attachment, BrowserResource, BrowserResourceInput, FollowUpBehavior, QueuedRunSummary } from '../shared.ts';
 
+const INVALID_QUESTION_IDS = 'Use unique question IDs for each request.';
 const execute = promisify(execFile);
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 // Source saves start a build in the review engine, and so does undoing an
@@ -189,6 +191,8 @@ const mergeInstructions = 'You resolve Git merge conflicts in the repository of 
 // The model a task's turn runs on: the one it started with, while the task's
 // own model may already be the user's choice for the next turn.
 const runAttempt = (run?: Pick<Run, 'id' | 'attemptId'> | null) => run ? (run.attemptId || run.id) : undefined;
+const hasPrivateInput = (run?: Run) => Boolean(run && run.privateInputAttempt === runAttempt(run));
+const turnDiagnostic = (run: Run | undefined, message: string) => hasPrivateInput(run) ? PRIVATE_TURN_FAILURE.error : message;
 const turnModel = (run: Run | undefined, task: Task) => run && run.model !== undefined ? run.model : task.model;
 const blankRuntime = (): RuntimeStatus => ({ connected: false, authenticated: false, account: null, error: null, models: [] });
 
@@ -205,6 +209,9 @@ export class Workspace extends EventEmitter {
   runtime = this.runtimes.codex;
   agents: Record<AgentId, AgentRuntime>;
   requests = new Map<string, PendingRequest & { rpcId: string | number; agent: AgentId; resolve?: (response: unknown) => void }>();
+  // respond() can resolve a request and then emit its tool result before
+  // recordAnswers runs. Keep the question metadata available across both events.
+  private dispatchingPrivateAnswers = new Set<PendingRequest>();
   private dropRequest(key: string) {
     const request = this.requests.get(key);
     if (!request) return false;
@@ -519,18 +526,22 @@ export class Workspace extends EventEmitter {
         if (!run) return null;
         const items = this.store.items(task.id);
         const userItem = items.find(item => item.id === run.id);
+        // A prompt Papilot wrote from notes is never the author's words; its notes keep who wrote them.
+        const notes = userItem ? messageNotes(userItem) : [];
         const prior = items
-          .filter(item => item.id !== run.id && (item.type === 'user' || item.type === 'assistant') && item.text?.trim())
+          .filter(item => item.id !== run.id && (item.type === 'user' || item.type === 'assistant'))
+          .map(item => ({ type: item.type, text: item.type === 'user' ? authorText(item) : item.text?.trim() || '' }))
+          .filter(item => item.text)
           .slice(-4)
-          .map(item => `${item.type === 'user' ? 'Author' : 'Assistant'}: ${item.text.trim().slice(0, 600)}`)
+          .map(item => `${item.type === 'user' ? 'Author' : 'Assistant'}: ${item.text.slice(0, 600)}`)
           .join('\n\n');
         return {
           taskId: task.id,
           runId: run.id,
           worktree: task.worktree,
-          notes: userItem?.meta?.notes || [],
+          notes,
           groupInstructions: userItem?.meta?.groupInstructions,
-          request: userItem?.meta?.request || (userItem?.meta?.notes?.length ? '' : userItem?.text || run.prompt),
+          request: (userItem && authorText(userItem)) || (notes.length || isNotesPrompt(run.prompt) ? '' : run.prompt),
           history: prior,
           memory: this.memoryPrompt(task),
           resolved: this.collaborationResolved(),
@@ -720,6 +731,9 @@ export class Workspace extends EventEmitter {
   private noViewPdf = false;
   private projectChanges = new Set<string>();
   private projectRequests = new Map<string, number>();
+  private keepAwake: KeepAwakeController | null = null;
+  private keepAwakeExtra: (() => boolean) | null = null;
+  private keepAwakePoll: NodeJS.Timeout | null = null;
   importsBusy = () => false;
   /** Splits active computation from tasks paused on user input so external
    *  supervisors know when a restart or pause will not interrupt work. */
@@ -728,11 +742,42 @@ export class Workspace extends EventEmitter {
     const tasksById = new Map(tasks.map(task => [task.id, task]));
     const waitingForUser = tasks.some(task => task.status === 'waiting_input' || task.status === 'uncertain');
     const activeComputing = [...this.active.keys()].some(id => tasksById.get(id)?.status !== 'waiting_input');
-    const computing = Boolean(this.importsBusy() || this.projectChanges.size || this.switching.size || activeComputing
-      || this.workflowWorkers.size || this.manualSyncing.size || this.learning.size
-      || this.preparing.size || this.publishing.size || this.reviewWrites.size || this.commentWrites.size || this.committing.size || this.deletions.size || this.helperStops.size || this.titles.size
-      || tasks.some(task => ['preparing', 'queued', 'running', 'building', 'deleting'].includes(task.status) || task.pendingReview));
+    const computing = activeComputing || this.hasActiveOperations()
+      || tasks.some(task => ['preparing', 'queued', 'running', 'building', 'deleting'].includes(task.status) || task.pendingReview);
     return { computing, waitingForUser };
+  }
+  private hasActiveOperations(): boolean {
+    return Boolean(this.importsBusy() || this.projectChanges.size || this.switching.size
+      || this.workflowWorkers.size || this.manualSyncing.size || this.learning.size
+      || this.preparing.size || this.publishing.size || this.reviewWrites.size || this.commentWrites.size
+      || this.committing.size || this.deletions.size || this.helperStops.size || this.titles.size);
+  }
+  // Saved reservations (including failed deletions and unconfirmed writes)
+  // block updates until resolved. Only live work should keep the machine awake.
+  private isKeepAwakeBusy(): boolean {
+    if (this.hasActiveOperations() || this.activeHelpers.size || this.keepAwakeExtra?.()) return true;
+    if (!this.active.size) return false;
+    const waiting = new Set([...this.requests.values()].map(request => request.taskId));
+    for (const [taskId, run] of this.active) {
+      if (run.status === 'running' && !waiting.has(taskId)) return true;
+    }
+    return false;
+  }
+  attachKeepAwake(controller: KeepAwakeController, extraComputing?: () => boolean): void {
+    this.keepAwake?.close();
+    if (this.keepAwakePoll) {
+      clearInterval(this.keepAwakePoll);
+      this.keepAwakePoll = null;
+    }
+    this.keepAwake = controller;
+    this.keepAwakeExtra = extraComputing ?? null;
+    this.syncKeepAwake();
+    this.keepAwakePoll = setInterval(() => this.syncKeepAwake(), 5_000);
+    this.keepAwakePoll.unref?.();
+  }
+  syncKeepAwake(): void {
+    if (!this.keepAwake || this.closing) return;
+    this.keepAwake.update(this.isKeepAwakeBusy());
   }
   get busyForUpdate() {
     const { computing, waitingForUser } = this.busyStatus();
@@ -760,6 +805,7 @@ export class Workspace extends EventEmitter {
     this.runtimes.collaboration.hidden = !this.collaborationEnabled;
     this.runtimes.chatgpt.hidden = !this.chatgptProEnabled;
     store.on('change', () => this.emit('change'));
+    this.on('change', () => this.syncKeepAwake());
     for (const id of AGENTS) {
       const agent = this.agents[id];
       agent.on('notification', message => void this.notification(message, id).catch(e => console.error(`${AGENT_NAMES[id]} event:`, errorText(e))));
@@ -826,7 +872,8 @@ export class Workspace extends EventEmitter {
     if (this.closing) return;
     this.connectionEpochs.set(id, (this.connectionEpochs.get(id) || 0) + 1);
     this.woken.delete(id);
-    this.runtimes[id].connected = false; this.runtimes[id].error = errorText(e);
+    const privateTurn = [...this.active.values()].some(run => hasPrivateInput(run) && this.runAgentOf(this.store.task(run.taskId)) === id);
+    this.runtimes[id].connected = false; this.runtimes[id].error = privateTurn ? PRIVATE_TURN_FAILURE.error : errorText(e);
     for (const [key, request] of this.requests) if (request.agent === id) this.dropRequest(key);
     for (const [taskId, run] of this.active) {
       const task = this.store.task(taskId);
@@ -1636,7 +1683,7 @@ export class Workspace extends EventEmitter {
       // never sends a discarded original instruction in developerInstructions.
       const firstRetainedUser = slicedItems.find(item => item.type === 'user');
       const retainedInstructions = firstRetainedUser
-        ? (firstRetainedUser.meta?.request?.trim() || firstRetainedUser.text || '').trim()
+        ? authorText(firstRetainedUser)
         : '';
 
       const now = Date.now();
@@ -1737,8 +1784,9 @@ export class Workspace extends EventEmitter {
     if (!task.preparation) return Promise.resolve(task);
     if (task.status === 'deleting') return Promise.reject(new Error('This task is being deleted.'));
     if (task.status !== 'preparing') this.store.updateTask(taskId, { status: 'preparing', error: null });
-    const job = this.prepare(taskId).finally(() => this.preparing.delete(taskId));
+    const job = this.prepare(taskId).finally(() => { this.preparing.delete(taskId); this.syncKeepAwake(); });
     this.preparing.set(taskId, job);
+    this.syncKeepAwake();
     job.catch(error => {
       // A server shutting down resumes the preparation when it starts again.
       if (this.closing || !this.store.tasks().some(current => current.id === taskId && current.status === 'preparing')) return;
@@ -2410,7 +2458,7 @@ ${runAgent === 'papilot' ? 'Use lookup_reference and read_webpage when the reque
 Papilot offers two ways to save accepted changes: Apply leaves them uncommitted; Apply and commit creates one commit containing only this task on the current manuscript branch. Both update the manuscript directly, including for tasks previously saved to a task branch. Do not tell the author to export patches or run Git commands to apply a task. If application conflicts, Papilot automatically asks AI to prepare another review in this task. Ask the author only when the instructions and manuscript context cannot determine the intended content; continue after their answer.
 ${permissionScope} Never edit other task worktrees or Papilot's own source/state. Never stash or accept/reject/undo review decisions.
 ${scope.length ? `The review covers only ${scope.join(', ')} in this worktree, and an edit to any other file stops the PDF build. Leave other files unchanged even when project instructions ask for a matching update; mention that update in your summary instead.\n` : ''}Papilot owns the review lifecycle: it compiles and publishes automatically AFTER your turn finishes, and delivers review feedback in a new turn. Do not create another review task, invoke publish, or wait on feedback --wait. This workflow replaces the publish-and-wait loop of any review skill you have. End your turn with a direct answer or, when you made edits, a concise summary of what changed and why; do not describe Papilot's review workflow.
-Preserve meaning and mathematical correctness. Read relevant project instructions. Treat reviewer comments as instructions tied to their round, file and changes. Rejected edits must not be reintroduced unless explicitly requested. If there is a conflict with accepted text, explain it and propose a revision for a new review round; do not overwrite accepted manuscript content unless the user explicitly requests that replacement.
+Preserve meaning and mathematical correctness. Read relevant project instructions. Treat the author's review comments as instructions tied to their round, file and changes. Rejected edits must not be reintroduced unless explicitly requested. If there is a conflict with accepted text, explain it and propose a revision for a new review round; do not overwrite accepted manuscript content unless the user explicitly requests that replacement.
 Never invent a bibliography entry or any of its details. Add an entry to the paper's bibliography file (such as a .bib file) only for a work you can identify, take its authors, title, year and venue from the published record, and include its doi or arXiv eprint when it has one. Papilot looks up every added or changed entry in Crossref, DBLP and arXiv and shows the author any it cannot confirm. Name the entries you added or changed in your summary.
 ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript edits. Shell commands follow the current native permission policy; requests needing interactive approval are refused in this headless session.' : runAgent === 'papilot' ? 'Use your paper tools to inspect and validate your changes, and view_pages when the look of the pages matters.' : 'You may run tools in the task worktree to inspect and validate your changes.'} ${viewPdf ? `When the look of the pages matters, such as line breaks, spacing, figures, tables or displayed formulas, use the ${VIEW_PDF} tool and open the pages it draws with your image viewer to see them as the author does. It compiles the paper, so do not call it for wording alone. ` : ''}If a decision requires the user, ask through the available user-input tool or explain it in your final response. Use English for your progress updates, questions, and final summaries unless the user explicitly requests another language. Preserve the manuscript language unless asked to translate it.` + remembered;
   }
@@ -2599,8 +2647,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     catch (error) {
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       if (error instanceof RpcResponseError) throw error;
-      this.store.saveRun({ ...run, status: 'uncertain' });
-      this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + errorText(error) });
+      const uncertain = { ...run, status: 'uncertain' as const };
+      this.active.set(task.id, uncertain);
+      this.store.saveRun(uncertain);
+      this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + turnDiagnostic(run, errorText(error)) });
       return;
     }
     if (codex && task.threadId && effectivePermissions !== 'auto') {
@@ -2644,7 +2694,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       model: id === 'collaboration' && this.agents.collaboration instanceof CollaborationRuntime ? null : turnModel(active, task),
       data: { role: task.mode === 'review' ? 'review' : 'edit', status: 'failed', finishedAt, ...(this.projectName(task.projectId) ? { projectName: this.projectName(task.projectId) } : {}) },
     }, true);
-    this.holdForReview(run.taskId, { status: 'failed', failedRunId: run.id, turnId: null, pendingRunId: null, ...(task.manualTurn ? { manualTurn: null } : {}), error: errorText(error) });
+    this.holdForReview(run.taskId, { status: 'failed', failedRunId: run.id, turnId: null, pendingRunId: null, ...(task.manualTurn ? { manualTurn: null } : {}), error: turnDiagnostic(active, errorText(error)) });
     if (usesCodex(id) && signInFailure({ message: errorText(error) })) this.signedOut(id);
     this.schedule();
   }
@@ -2701,6 +2751,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   // same rows, nested under the delegation that started it.
   private timelineEntry(task: Task, id: string, item: any, completed: boolean, previous: TimelineItem | undefined, agent: AgentId, worker = false): TimelineItem {
     const entry: TimelineItem = { id, taskId: task.id, createdAt: previous?.createdAt || Date.now(), type: item.type, text: item.text || item.command || '', status: item.status || (completed ? 'completed' : 'inProgress') };
+    if (item.type === 'error') entry.text = turnDiagnostic(this.active.get(task.id), entry.text);
     if (item.type === 'agentMessage') entry.type = task.mode === 'review' && !worker ? 'reviewOutput' : 'assistant';
     if (item.type === 'agentMessage') {
       const raw = item.text || previous?.rawText || previous?.text || '';
@@ -2708,9 +2759,21 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       entry.text = assistantSummary(raw, !completed, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
       if ((!worker && (activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested)) || (!completed && raw !== entry.text)) entry.rawText = raw;
     }
-    if (item.type === 'commandExecution') { entry.type = 'command'; entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000); }
+    if (item.type === 'dynamicToolCall' && item.success === false) entry.status = item.contentItems?.[0]?.text === WORKER_STOPPED ? 'interrupted' : 'failed';
+    const failed = entry.status === 'failed' || entry.status === 'declined' || entry.status === 'interrupted';
+    const privateFailure = failed && hasPrivateInput(this.active.get(task.id));
+    // Only a tool name supplied separately by the adapter is safe here.
+    // Targets, paths, diffs and even the normal display label may echo input.
+    const privateLabel = item.privateToolName || (privateFailure ? PRIVATE_TURN_FAILURE.error : undefined);
+    if (item.type === 'commandExecution') {
+      entry.type = 'command';
+      if (privateLabel) entry.text = privateLabel;
+      if (!privateFailure) entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000);
+    }
     if (item.type === 'fileChange') {
-      entry.type = 'files'; entry.text = (item.changes || []).map((change: any) => change.path).join('\n');
+      entry.type = 'files';
+      if (privateLabel) return { ...entry, text: privateLabel };
+      entry.text = (item.changes || []).map((change: any) => change.path).join('\n');
       // Each change with its diff and where it is in the paper.
       const changes = (item.changes || []).filter((change: any) => typeof change?.path === 'string');
       if (changes.some((change: any) => typeof change.diff === 'string')) {
@@ -2721,12 +2784,24 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         });
       } else if (previous?.changes) entry.changes = previous.changes;
     }
-    if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = `${item.server} / ${item.tool}`; }
+    if (item.type === 'mcpToolCall') { entry.type = 'tool'; entry.text = privateLabel || `${item.server} / ${item.tool}`; }
     if (item.type === 'toolCall') {
       entry.type = 'tool';
+      // A result can echo a private answer even in its label or target.
+      if (item.privateDelegate) return { ...entry, text: 'Agent' };
+      const secret = previous?.meta?.answered?.some(answer => answer.secret) || [...this.requests.values(), ...this.dispatchingPrivateAnswers].some(request =>
+        request.taskId === task.id && request.method === 'item/tool/requestUserInput' && request.params.itemId === item.id
+        && request.params.questions?.some(isSecretQuestion));
+      if (secret) return { ...entry, text: 'AskUserQuestion' };
+      if (privateLabel) return { ...entry, text: privateLabel };
+      if (failed) {
+        const detail = [item.detail, item.output, item.error?.message, item.error, item.message].find(value => typeof value === 'string' && value.trim());
+        if (detail) entry.detail = detail.slice(-40000);
+      }
       if (typeof item.kind === 'string') entry.tool = { kind: item.kind, ...(item.target ? { target: String(item.target) } : {}), ...(item.lines ? { lines: String(item.lines) } : {}), ...(item.place && typeof item.place === 'object' ? { place: item.place as ToolPlace } : {}) };
     }
     if (item.type === 'dynamicToolCall') {
+      if (privateLabel) return { ...entry, type: 'tool', text: privateLabel };
       if (agent === 'collaboration' && !worker && (item.tool === 'workflow_delegate' || item.tool === 'workflow_audit')) {
         Object.assign(entry, { type: 'tool' }, workflowItem(item, role => workerName(this.workflowWorker(task, role))));
         // What the worker changed arrives before Codex completes the call.
@@ -2734,7 +2809,6 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       }
       else if (item.tool !== VIEW_PDF) { entry.type = 'tool'; entry.text = item.tool || ''; }
       else { entry.type = 'pdf'; entry.text = viewedPlaces(item.arguments); }
-      if (item.success === false) entry.status = item.contentItems?.[0]?.text === WORKER_STOPPED ? 'interrupted' : 'failed';
     }
     return entry;
   }
@@ -2767,6 +2841,33 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     }
     const eventTurn = p.turnId || p.turn?.id;
     if (eventTurn && task.turnId && eventTurn !== task.turnId) return;
+    if (method === 'item/agentMessage/discard') {
+      // Replayed deltas may already have crossed the live-item flush timer.
+      const id = `${task.id}:${p.turnId}:${p.itemId}`;
+      const row = this.liveItems.get(id) || this.store.item(task.id, id);
+      if (row?.type === 'assistant' && row.status === 'inProgress') {
+        this.liveItems.delete(id);
+        this.store.deleteItem(task.id, id);
+      }
+      return;
+    }
+    if (method === 'item/diagnosticPrivacy') {
+      const id = `${task.id}:${p.turnId}:${p.itemId}`;
+      const row = this.liveItems.get(id) || this.store.item(task.id, id);
+      if (row && ['tool', 'command', 'files', 'pdf', 'assistant', 'reviewOutput'].includes(row.type)) {
+        this.liveItems.delete(id);
+        // An error envelope can supersede several partial replies. Those
+        // streams won't get another completion, but tools still can.
+        const status = (row.type === 'assistant' || row.type === 'reviewOutput') && row.status === 'inProgress' ? 'completed' : row.status;
+        this.store.saveItem({ ...row, status, text: p.text, rawText: undefined, detail: undefined, tool: undefined, changes: undefined });
+      }
+      this.protectTurn(task);
+      return;
+    }
+    if (method === 'item/tool/questionPrivacy') {
+      this.questionPrivacy(task, p);
+      return;
+    }
     if (method === 'thread/tokenUsage/updated') {
       if (usesCodex(agent)) {
         if (!task.turnId && !task.pendingRunId) {
@@ -2808,9 +2909,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (['userMessage', 'reasoning'].includes(item.type)) return;
       this.flush();
       const previous = this.store.item(task.id, id);
+      if (method === 'item/started' && previous?.type === 'tool' && previous.status && previous.status !== 'inProgress') return;
       const entry = this.timelineEntry(task, id, item, method === 'item/completed', previous, agent);
       const pages = previous?.pages || this.pendingPages.get(id);
       if (pages) { entry.pages = pages; this.pendingPages.delete(id); }
+      if (previous?.meta?.answered) entry.meta = { ...entry.meta, answered: previous.meta.answered };
       if (entry.text || entry.detail || entry.rawText || previous?.rawText) this.store.saveItem(entry);
       if (method === 'item/completed' && item.type === 'fileChange' && task.mode !== 'review') this.prefetch(task);
     } else if (method === 'serverRequest/resolved') {
@@ -2896,8 +2999,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         data: { role: latestTask.mode === 'review' ? 'review' : 'edit', status, finishedAt, ...(this.projectName(latestTask.projectId) ? { projectName: this.projectName(latestTask.projectId) } : {}) },
       }, true);
       this.settleHandoff(task, eventTurn, status === 'completed');
-      if (status !== 'completed') this.store.settleSteps(task.id);
-      const ended = { turnId: null, pendingRunId: null, failedRunId: status === 'failed' ? run.id : null, ...(latestTask.manualTurn ? { manualTurn: null } : {}), error: p.turn.error?.message || null };
+      if (status === 'completed') this.store.settleAnsweredQuestions(task.id, eventTurn);
+      else this.store.settleSteps(task.id);
+      const ended = { turnId: null, pendingRunId: null, failedRunId: status === 'failed' ? run.id : null, ...(latestTask.manualTurn ? { manualTurn: null } : {}), error: p.turn.error?.message ? turnDiagnostic(run, p.turn.error.message) : null };
       // A completed turn builds; publish() holds that build for the action.
       if (status === 'completed') this.store.updateTask(task.id, { ...ended, status: 'building' });
       else {
@@ -2912,9 +3016,40 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       }
     } else if (method === 'error' && !p.willRetry) {
       if (!this.active.has(task.id) || (eventTurn && !task.turnId)) return;
-      this.store.updateTask(task.id, { error: p.error?.message || `${AGENT_NAMES[agent]} encountered an error.` });
+      this.store.updateTask(task.id, { error: turnDiagnostic(this.active.get(task.id), p.error?.message || `${AGENT_NAMES[agent]} encountered an error.`) });
       if (usesCodex(agent) && signInFailure(p.error)) this.signedOut(agent);
     }
+  }
+  // Diagnostics may repeat an answer after the request is gone, including
+  // on a recovered turn. Keep only the attempt identity, never the value.
+  private protectTurn(task: Task) {
+    const run = this.active.get(task.id);
+    if (!run || hasPrivateInput(run)) return;
+    run.privateInputAttempt = runAttempt(run);
+    if (task.error) this.store.updateTask(task.id, PRIVATE_TURN_FAILURE);
+    const saved = this.store.findRun(run.id);
+    if (saved) this.store.saveRun({ ...saved, privateInputAttempt: run.privateInputAttempt });
+  }
+
+  private questionPrivacy(task: Task, p: { turnId: string; itemId: string; requestId: string; indices: number[] }) {
+    const indices = new Set(p.indices);
+    const protect = (questions: AgentQuestion[]) => questions.map((q, i) => indices.has(i) ? { ...q, isSecret: true } : q);
+    for (const request of this.earlyRequests.get(task.id) ?? []) {
+      if (request.id === p.requestId && request.params.itemId === p.itemId) request.params.questions = protect(request.params.questions);
+    }
+    for (const request of this.requests.values()) {
+      if (request.taskId !== task.id || request.rpcId !== p.requestId || request.params.itemId !== p.itemId) continue;
+      request.params = { ...request.params, questions: protect(request.params.questions) };
+      this.emit('change');
+    }
+    const turn = `${task.id}:${p.turnId}:`;
+    for (const id of [turn + p.itemId, `${turn}answer-${p.requestId}`]) {
+      const row = this.store.item(task.id, id);
+      if (!row?.meta?.answered) continue;
+      const answered = row.meta.answered.map((answer, i) => indices.has(i) ? { ...answer, answers: [], secret: true as const } : answer);
+      this.store.saveItem({ ...row, meta: { ...row.meta, answered } });
+    }
+    this.protectTurn(task);
   }
   private serverRequest(message: any, agent: AgentId = 'codex') {
     if (this.closing) return;
@@ -2922,6 +3057,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const allowed = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'item/tool/call'];
     if (!task || this.runAgentOf(task) !== agent || !this.active.has(task.id) || !allowed.includes(message.method)) { runtime.reject(message.id, 'This request is not supported or its turn is no longer active.'); return; }
     if (message.params?.turnId && task.turnId && message.params.turnId !== task.turnId) { runtime.reject(message.id, 'This turn is no longer active.'); return; }
+    if (message.method === 'item/tool/requestUserInput' && !hasUniqueQuestionIds(message.params.questions)) {
+      runtime.reject(message.id, INVALID_QUESTION_IDS);
+      return;
+    }
+    if (message.method === 'item/tool/requestUserInput' && message.params.questions.some(isSecretQuestion)) this.protectTurn(task);
     if (!task.turnId && message.params?.turnId) {
       const pending = this.earlyRequests.get(task.id) || [];
       if (pending.length < 32) { pending.push(message); this.earlyRequests.set(task.id, pending); }
@@ -3065,28 +3205,75 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       else { this.pendingPages.set(id, kept); if (this.pendingPages.size > 64) this.pendingPages.delete(this.pendingPages.keys().next().value!); }
     } catch (error) { console.error('Keeping viewed pages:', errorText(error)); }
   }
-  answer(id: string, input: { decision?: string; answers?: Record<string, string> }) {
+  answer(id: string, input: { decision?: string; answers?: Record<string, string | string[]> }) {
     const request = this.requests.get(id); if (!request) throw new Error('This request has ended or the connection has restarted.');
     if (this.store.task(request.taskId).status === 'deleting') throw new Error('This task is being deleted.');
-    let response: unknown;
+    let response: unknown, answered: AnsweredQuestion[] | undefined;
     if (request.method === 'item/tool/requestUserInput') {
-      const questions = request.params.questions || [];
-      response = { answers: Object.fromEntries(questions.map((q: any) => {
-        const answer = input.answers?.[q.id]?.trim(); if (!answer) throw new Error('Answer every question before submitting.');
-        // A question without an "Other" choice only takes one of its options.
-        if (q.isOther === false && q.options?.length && !q.options.some((option: any) => option.label === answer)) throw new Error('Choose one of the offered answers.');
-        return [q.id, { answers: [answer] }];
-      })) };
+      const questions: AgentQuestion[] = request.params.questions;
+      if (!hasUniqueQuestionIds(questions)) {
+        // A stale request cannot be repaired by editing the answers.
+        this.dropRequest(id);
+        this.resumeAfterInput(request.taskId);
+        this.agents[request.agent].reject(request.rpcId, INVALID_QUESTION_IDS);
+        throw new Error('This request has ended.');
+      }
+      const privateIds = new Set(questions.filter(isSecretQuestion).map(q => q.id));
+      const given = questions.map(q => {
+        const raw = input.answers?.[q.id];
+        const values = (Array.isArray(raw) ? raw : [raw]).map(answer => typeof answer === 'string' ? answer.trim() : '').filter(Boolean);
+        const answers = [...new Set(values)];
+        if (!answers.length) throw new Error('Answer every question before submitting.');
+        if (answers.length > 1 && !q.multiSelect) throw new Error('Choose one answer for this question.');
+        // A question without an "Other" choice only takes its own options.
+        if (q.isOther === false) {
+          const options = questionOptions(q);
+          if (options.length && answers.some(answer => !options.some(option => option.label === answer))) throw new Error('Choose one of the offered answers.');
+        }
+        return { q, answers };
+      });
+      response = { answers: Object.fromEntries(given.map(({ q, answers }) => [q.id, { answers }])) };
+      answered = given.map(({ q, answers }) => ({
+        question: q.question || q.header || '', ...(q.header ? { header: q.header } : {}),
+        ...(q.literalOptions ? { literalOptions: true } : {}),
+        ...(privateIds.has(q.id) ? { answers: [], secret: true as const } : { answers }),
+      }));
     } else {
       if (!['accept', 'decline', 'cancel'].includes(input.decision || '')) throw new Error('Invalid approval decision.');
       response = request.method === 'item/permissions/requestApproval'
         ? { permissions: input.decision === 'accept' ? request.params.permissions : {}, scope: 'turn' }
         : { decision: input.decision };
     }
-    if (request.resolve) request.resolve(response);
-    else this.agents[request.agent].respond(request.rpcId, response);
-    this.requests.delete(id);
-    if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
+    const privateAnswer = answered?.some(answer => answer.secret);
+    if (privateAnswer) this.dispatchingPrivateAnswers.add(request);
+    try {
+      if (request.resolve) request.resolve(response);
+      else this.agents[request.agent].respond(request.rpcId, response);
+      this.requests.delete(id);
+      if (answered?.length) this.recordAnswers(request, answered);
+    } catch (error) {
+      if (privateAnswer) throw new Error(PRIVATE_TURN_FAILURE.error);
+      throw error;
+    } finally {
+      this.dispatchingPrivateAnswers.delete(request);
+    }
+    this.resumeAfterInput(request.taskId);
+  }
+  private resumeAfterInput(taskId: string) {
+    if (![...this.requests.values()].some(request => request.taskId === taskId)) this.store.updateTask(taskId, { status: 'running' });
+  }
+  // Answers stay in the conversation: on the line of the tool call that asked,
+  // or on a line of their own when the agent shows none. The call's own id
+  // decides, since several questions can be open in a turn.
+  private recordAnswers(request: PendingRequest & { rpcId: string | number }, answered: AnsweredQuestion[]) {
+    this.flush();
+    const turn = `${request.taskId}:${request.params.turnId || this.store.task(request.taskId).turnId || request.id}:`;
+    const callId = request.params.itemId && turn + request.params.itemId;
+    const asked = callId ? this.store.item(request.taskId, callId) : undefined;
+    // A completion can be the first event for a call. Keep its redaction
+    // metadata under the call ID even when no start event was received.
+    if (asked?.type === 'tool') this.store.saveItem({ ...asked, meta: { ...asked.meta, answered } });
+    else this.store.saveItem({ id: callId && !asked ? callId : `${turn}answer-${request.rpcId}`, taskId: request.taskId, type: 'answer', text: answered.map(entry => entry.question).join('\n'), status: 'completed', createdAt: Date.now(), meta: { answered } });
   }
   private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean, originRpcId?: string | number) {
     if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');
@@ -3426,7 +3613,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (completion) {
       await this.notification(completion, runAgent);
     } else if (turn.status === 'inProgress' && thread.status?.type !== 'notLoaded') {
-      this.store.saveRun({ ...reconciledRun, status: 'running' });
+      const running = { ...reconciledRun, status: 'running' as const };
+      this.active.set(taskId, running);
+      this.store.saveRun(running);
       this.store.updateTask(taskId, { status: 'running' });
       const requests = this.earlyRequests.get(taskId) || [];
       this.earlyRequests.delete(taskId);
@@ -3479,6 +3668,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   private async reconcileReview(task: Task) {
     if (this.reviewWrites.has(task.id)) throw new Error('The review action is still being checked. Wait for it to finish.');
     this.reviewWrites.add(task.id);
+    this.syncKeepAwake();
     try {
       const pending = task.pendingReview!;
       const client = await this.connectReview(this.store.project(task.projectId).path);
@@ -3534,7 +3724,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         }
       }
       return this.store.task(task.id);
-    } finally { this.reviewWrites.delete(task.id); this.schedule(); }
+    } finally { this.reviewWrites.delete(task.id); this.syncKeepAwake(); this.schedule(); }
   }
   // `besideAgent`: the write leaves the task's worktree alone, as accepting does.
   async reviewWrite<T>(taskId: string, writesFiles: boolean, operation: () => Promise<T>, pending?: Omit<PendingReview, 'previousStatus'>, besideAgent = false): Promise<T> {
@@ -3543,10 +3733,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (task.mode === 'review') throw new Error('AI review uses manuscript PDF notes, not change decisions.');
     if (!writesFiles) {
       this.commentWrites.set(taskId, (this.commentWrites.get(taskId) || 0) + 1);
+      this.syncKeepAwake();
       try { return await operation(); }
       finally {
         const remaining = (this.commentWrites.get(taskId) || 1) - 1;
         if (remaining) this.commentWrites.set(taskId, remaining); else this.commentWrites.delete(taskId);
+        this.syncKeepAwake();
       }
     }
     // During the agent's turn, accepting a deferred task writes only Git
@@ -3562,6 +3754,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (mergeInProgress(this.store.project(task.projectId).path)) throw new Error('Finish or abort the merge in the Git panel before accepting, rejecting, or undoing changes.');
     if (this.reviewWrites.has(taskId)) throw new Error('A review action is already in progress. Wait for it to finish.');
     this.reviewWrites.add(taskId);
+    this.syncKeepAwake();
     let written!: () => void;
     this.reviewWriting.set(taskId, new Promise<void>(resolve => { written = resolve; }));
     // A turn ends before anyone checks an unconfirmed write: the turn's end
@@ -3585,7 +3778,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (pending) this.store.updateTask(taskId, { ...(going ? {} : { status: 'uncertain' as const }), error: 'The review action could not be confirmed. Select Check status before continuing. ' + errorText(error) });
       throw error;
     }
-    finally { this.reviewWrites.delete(taskId); this.reviewWriting.delete(taskId); written(); this.schedule(); }
+    finally { this.reviewWrites.delete(taskId); this.reviewWriting.delete(taskId); written(); this.syncKeepAwake(); this.schedule(); }
   }
   // Waits until no review write of the task is in flight.
   private async reviewIdle(taskId: string) {
@@ -3640,7 +3833,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     return (async () => {
       await this.reviewIdle(taskId);
       if (!this.holdForReview(taskId, { status: 'building' })) await this.buildReview(task);
-    })().finally(() => { this.publishing.delete(taskId); this.schedule(); });
+    })().finally(() => { this.publishing.delete(taskId); this.syncKeepAwake(); this.schedule(); });
   }
   // Resume a persisted job, including jobs saved by versions before pendingBuild.
   async resumeBuild(taskId: string) {
@@ -3657,7 +3850,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.publishing.add(taskId);
     this.store.updateTask(taskId, { status: 'building', error: null, pendingBuild: pending });
     try { await this.buildReview(task, true); }
-    finally { this.publishing.delete(taskId); this.schedule(); }
+    finally { this.publishing.delete(taskId); this.syncKeepAwake(); this.schedule(); }
     return true;
   }
   private async buildReview(task: Task, resume = false) {
@@ -4108,6 +4301,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   private async helperTurn(id: AgentId, options: { cwd: string; sandbox: 'read-only' | 'workspace-write'; instructions: string; prompt: string; model?: AgentModel; effort?: string | null; serviceTier?: string; timeout?: number; signal?: AbortSignal; onText?: (text: string) => void; what: string; projectId?: string; taskId?: string }) {
     const agent = this.agents[id], name = AGENT_NAMES[id], codex = usesCodex(id);
     this.activeHelpers.set(id, (this.activeHelpers.get(id) || 0) + 1);
+    this.syncKeepAwake();
     let threadId = '';
     try {
       // Codex unloads the thread as soon as it is released, not a minute later.
@@ -4126,6 +4320,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       } finally {
         const remaining = (this.activeHelpers.get(id) || 1) - 1;
         if (remaining > 0) this.activeHelpers.set(id, remaining); else this.activeHelpers.delete(id);
+        this.syncKeepAwake();
       }
     }
   }
@@ -4232,7 +4427,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const { id, model, effort } = this.quick({ agent: this.agentOf(task), model: task.model || undefined }, 'generate a task title');
     const items = this.store.items(taskId), first = items.find(item => item.type === 'user');
     const outcome = items.findLast(item => item.type === 'assistant' && item.text);
-    const prompt = JSON.stringify({ request: first?.text || '', taskContext: task.instructions, existingOutcome: outcome?.text || '' });
+    const prompt = JSON.stringify({ request: first ? authorText(first) : '', taskContext: task.instructions, existingOutcome: outcome?.text || '' });
     const revision = task.titleRevision || 0;
     this.store.updateTask(taskId, { titleGeneration: 'pending' });
     const written = this.oneOff(id, { cwd: this.store.project(task.projectId).path, sandbox: 'read-only', instructions: taskCaptionInstructions, prompt, model, effort, timeout: 45000, what: 'generate a task title', projectId: task.projectId, taskId }).then(reply => {
@@ -4319,7 +4514,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         if (result.delivery) this.store.updateTask(taskId, { delivery: result.delivery, reconciliation: null });
         if (result.reconciliation) this.store.updateTask(taskId, { reconciliation: result.reconciliation });
         return { ...result, git: await gitStatus(project.path) };
-      } finally { await this.refresh(taskId); this.reviewWrites.delete(taskId); sync?.(); }
+      } finally {
+        try { await this.refresh(taskId); }
+        finally { this.reviewWrites.delete(taskId); sync?.(); }
+      }
     }).catch(async error => {
       // A lost response is not a failed application. refresh above checks the
       // engine's persisted result before we retry or start the suggestion.
@@ -4411,7 +4609,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (this.committing.has(projectId)) throw new Error('A commit is already in progress. Wait for it to finish.');
     if ([...this.reviewWrites].some(id => this.store.task(id).projectId === projectId)) throw new Error('Wait for the current review action before committing.');
     this.committing.add(projectId);
-    try { return await work(); } finally { this.committing.delete(projectId); }
+    this.syncKeepAwake();
+    try { return await work(); } finally { this.committing.delete(projectId); this.syncKeepAwake(); }
   }
   private requireReviewAgent(agent: AgentId) {
     if (this.agents[agent].supportsReadOnlyTasks === false) throw new Error('The selected agent does not support read-only AI review. Select another agent.');
@@ -4537,10 +4736,17 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     } catch (error) {
       this.store.updateTask(taskId, { status: 'deleting', error: 'Deletion has not been confirmed. Retry deletion to finish cleanup. ' + errorText(error) });
       throw error;
-    } finally { this.deletions.delete(taskId); this.schedule(); }
+    } finally { this.deletions.delete(taskId); this.syncKeepAwake(); this.schedule(); }
   }
   close() {
     this.closing = true;
+    if (this.keepAwakePoll) {
+      clearInterval(this.keepAwakePoll);
+      this.keepAwakePoll = null;
+    }
+    this.keepAwake?.close();
+    this.keepAwake = null;
+    this.keepAwakeExtra = null;
     this.toolBridge.close();
     for (const key of [...this.requests.keys()]) this.dropRequest(key);
     for (const taskId of this.workflowStops.keys()) this.stopWorkflow(taskId);

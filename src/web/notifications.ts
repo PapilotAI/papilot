@@ -17,6 +17,21 @@ export const nativeNotifications = typeof window !== 'undefined' && Boolean(wind
 // Electron's Linux libnotify backend does not implement the silent option.
 export const nativeNotificationSound = nativeNotifications && ['darwin', 'win32'].includes(window.papilotDesktop!.platform);
 export type NotificationState = { on: boolean; sound: boolean; events: NotificationEvents; permission: NotificationPermission | 'unsupported' | 'insecure' };
+// Phone browsers, including Papilot added to the home screen, show
+// notifications only from a service worker, and creating one from the page
+// throws a TypeError there. Before permission is granted that attempt shows
+// nothing, so it is tested up front; otherwise the first failed delivery
+// tells.
+let pageNotifications: boolean | null = null;
+function pageNotificationsWork() {
+  try { new Notification(''); return true; }
+  catch (error) { return !(error instanceof TypeError); }
+}
+function deliveryFailed(error: unknown) {
+  if (!(error instanceof TypeError)) return;
+  pageNotifications = false;
+  refresh();
+}
 function read(): NotificationState {
   const on = browserStorage.getItem(key) === 'on';
   const sound = browserStorage.getItem(`${key}:sound`) !== 'off';
@@ -29,6 +44,8 @@ function read(): NotificationState {
   if (typeof window === 'undefined' || !('Notification' in window)) return { on, sound, events, permission: 'unsupported' };
   // Browsers only offer notifications on HTTPS and localhost.
   if (!window.isSecureContext) return { on, sound, events, permission: 'insecure' };
+  if (pageNotifications === null && Notification.permission !== 'granted') pageNotifications = pageNotificationsWork();
+  if (pageNotifications === false) return { on, sound, events, permission: 'unsupported' };
   return { on, sound, events, permission: Notification.permission };
 }
 let state = read();
@@ -97,7 +114,7 @@ export async function notify(alert: TaskAlert, open: (taskId: string) => void) {
     if (nativeNotifications) return await window.papilotDesktop!.notify!({ taskId: alert.taskId, title: alert.title, body: alert.body, sound: !nativeNotificationSound || state.sound });
     const notification = new Notification(alert.title, { body: alert.body, tag: 'papilot:' + alert.taskId, renotify: true, icon: '/favicon.png' } as NotificationOptions);
     notification.onclick = () => { window.focus(); open(alert.taskId); notification.close(); };
-  } catch { /* Some browsers only allow notifications from a service worker. */ }
+  } catch (error) { deliveryFailed(error); }
 }
 
 export async function testNotification() {
@@ -107,5 +124,5 @@ export async function testNotification() {
     if (nativeNotifications) return await window.papilotDesktop!.notify!({ taskId: null, title, body, sound: !nativeNotificationSound || state.sound });
     new Notification(title, { body, tag: 'papilot:test', icon: '/favicon.png' }); return true;
   }
-  catch { return false; }
+  catch (error) { deliveryFailed(error); return false; }
 }

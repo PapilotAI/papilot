@@ -1,12 +1,12 @@
 import { useDictation, type VoiceDraft } from './voice/dictation.tsx';
 import { Resource, ResourceLink } from './resources.tsx';
-import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import '../../engine/src/web/legacy-storage.ts';
 import { aiReviewSummary, isFeedbackPrompt } from '../conversation.ts';
 import { noteGroups } from '../note-groups.ts';
-import { readNotesInstructions, type NoteSummary } from '../notes.ts';
+import { authorText, messageNotes, type NoteSummary } from '../notes.ts';
 import { AGENT_IDS, isManualAgent } from '../shared.ts';
-import type { AgentId, Attachment, Author, FeedbackSummary, FollowUpBehavior, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
+import type { AgentId, Attachment, Author, FeedbackSummary, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
 import type { ApiMethod } from './api.ts';
 import { agentLabel, defaultOfferedModel, offeredAgents } from './agent-choice.ts';
 import { AgentPicker } from './agent-picker.tsx';
@@ -23,7 +23,7 @@ import { inlinePastedChunkIntoDraft, isPasteAsPlainTextShortcut, joinDraftWithPa
 import { PastedTextChips, usePastedTextDraft } from './composer-pasted.tsx';
 import { MAX_STASH_ENTRIES, hasStashableContent, isStashShortcut, type ComposerStashEntry } from './composer-stash.ts';
 import { ComposerStashBadge, ComposerStashMenu, useComposerStash } from './composer-stash.tsx';
-import { isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
+import { type ComposerDispatchMode, isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
 import { loadSendKeyPreference, useSendKeyPreference } from './send-key-preferences.ts';
 import { QueuedRunsControl } from './queued-runs.tsx';
 import { composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
@@ -43,7 +43,8 @@ import { isPlayground, requestPlaygroundDownload } from './playground-mode.ts';
 import { visibleTimeline } from './refresh.ts';
 import { ReviewDraftCards } from './review-draft-cards.tsx';
 import { reviewDraft, reviewNoteSummary, reviewSubmission, useReviewDraft } from './review-draft.ts';
-import { SkillChip, SkillMenu, SkillPicker, matchSkills, skillQuery } from './skills.tsx';
+import { CompletionMenu, composerTrigger, rankMentions, replaceTrigger, usePaperObjects, type DismissedTrigger, type Mention } from './composer-mentions.tsx';
+import { SkillChip, SkillPicker, matchSkills } from './skills.tsx';
 import { browserStorage } from './storage.ts';
 import { TaskModelPicker } from './task-model-picker.tsx';
 import { TaskPermissionOptions } from './task-permissions.tsx';
@@ -51,9 +52,23 @@ import { toolIcon, toolNote, toolSentence, toolSummary, workflowKind } from './t
 import { type RefreshUsage } from './usage.tsx';
 import { viewOf } from './owner-window.ts';
 import { clearChatHighlights, setChatHighlights } from './chat-highlights.ts';
-import { collectMessageTextNodes, findThreadMatches, readMessageSelection, resolveChatAnnotationRange, revealDetailsForRange, scrollRangeIntoView, type ChatSearchMatch, type ChatSelection } from './chat-search.ts';
+import { collectMessageTextNodes, findThreadMatches, readMessageSelection, resolveChatAnnotationRange, revealDetailsForRange, revealFolds, scrollRangeIntoView, type ChatSearchMatch, type ChatSelection } from './chat-search.ts';
 import { ChatFind, ChatSelectionAction } from './chat-search.tsx';
-import { chatOwnsFind, isFindShortcut, trackFindScope } from './find-scope.ts';
+import { copyWithFormulas, sourceBetween, textPieces } from './formula-text.ts';
+import { preserveReadingPosition } from './preserve-reading-position.ts';
+import { AnsweredQuestions, ComposerNotice, hasVisibleOverlay, questionsOf, RequestCard, useDockedRequests } from './question-card.tsx';
+import './question-card.css';
+import type { AnswerDraft } from './question-draft.ts';
+import { canScrollInDirection, distanceFromEnd, RESUME_DISTANCE_PX, ScrollFollow, verticalDelta } from './scroll-follow.ts';
+import { answersReplaceTool, apartFromFailures, openTurns, toolState, turnOf, turnProcesses, type TurnProcess } from './turn-process.ts';
+
+const draftSkillClearedListeners = new Map<string, Set<(skillId: string) => void>>();
+function notifyDraftSkillCleared(taskId: string, skillId: string) {
+  const listeners = draftSkillClearedListeners.get(taskId);
+  if (!listeners) return;
+  for (const listener of listeners) listener(skillId);
+}
+import { chatOwnsFind, isFindShortcut, isRegionUsable, trackFindScope } from './find-scope.ts';
 import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
 import { TimelineMinimap } from './timeline-minimap.tsx';
 import {
@@ -71,6 +86,7 @@ import {
   UserMessageActions,
   UserMessageIntentMarker,
 } from './message-actions.tsx';
+import { deriveWorkGroupDuration, formatElapsedDuration } from './work-telemetry.ts';
 import { ActivityShimmer, VisitWatermarkDivider, WorkGroupDurationLabel, WorkingStatus, useTaskVisitWatermark } from './work-telemetry.tsx';
 export const agentName = (task: Task) => agentLabel(task.agent || 'codex') || 'Codex';
 export const workingAgentName = (task: Task) => task.manualTurn?.executor?.agent ? agentLabel(task.manualTurn.executor.agent) : agentName(task);
@@ -81,8 +97,19 @@ function time(timestamp: number) { return new Date(timestamp).toLocaleTimeString
 const PlaygroundProgress = import.meta.env.MODE === 'playground' ? lazy(() => import('./playground/progress.tsx').then(module => ({ default: module.PlaygroundProgress }))) : null;
 export type ConversationApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal, wait?: number, priority?: RequestPriority, method?: ApiMethod) => Promise<T>;
 
+function canScrollInside(box: HTMLElement, target: EventTarget, direction: number) {
+  const start = target as Element;
+  if (!box.contains(start)) return false;
+  for (let el: Element | null = start; el && el !== box; el = el.parentElement) {
+    if (!canScrollInDirection(el, direction)) continue;
+    const { overflowY } = viewOf(el).getComputedStyle(el);
+    if (overflowY === 'auto' || overflowY === 'scroll') return true;
+  }
+  return false;
+}
+
 /** The standalone workspace and embedded clients share the same conversation. */
-export function createConversation(api: ConversationApi) {
+export function createConversation(api: ConversationApi, canSendHeld: (taskId: string) => boolean = () => true) {
   const refreshUsage: RefreshUsage = async agent => import.meta.env.MODE === 'playground' ? null : (await api(`/runtime/${agent}/usage`, {})).usage;
   const uploadAttachment = (projectId: string, file: File, signal: AbortSignal) => api<Attachment>(`/projects/${projectId}/attachments`, file, signal);
   const preventPointerFocus = (event: React.PointerEvent<HTMLElement>) => {
@@ -95,7 +122,7 @@ export function createConversation(api: ConversationApi) {
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ voiceOwner, voiceDraft, voiceNotes, label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { voiceOwner?: string; voiceDraft?: VoiceDraft; voiceNotes?: () => unknown; reviewContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
+  function Composer({ projectId, taskId, voiceOwner, voiceDraft, voiceNotes, label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { projectId?: string; taskId?: string; voiceOwner?: string; voiceDraft?: VoiceDraft; voiceNotes?: () => unknown; reviewContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
     const internalFormRef = useRef<HTMLFormElement>(null), formRef = externalFormRef || internalFormRef;
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0), pasteAsPlainTextUntil = useRef(0);
@@ -104,10 +131,23 @@ export function createConversation(api: ConversationApi) {
     const canAttach = Boolean(attachments && upload && !readOnly && !filesDisabled);
     const hasFiles = (transfer: DataTransfer | null) => Boolean(transfer && Array.from(transfer.types ?? []).includes('Files'));
     function addFiles(files: File[]) { if (canAttach && files.length) { void attachments!.add(files, upload!); input.current?.focus(); } }
-    const menuId = useId(), [dismissed, setDismissed] = useState<string | null>(null), [active, setActive] = useState(0);
-    const query = skills?.length && onSkill && !readOnly ? skillQuery(value) : null;
-    const open = query !== null && dismissed !== value, matches = open ? matchSkills(skills!, query) : [];
-    useEffect(() => setActive(0), [query]);
+    const menuId = useId(), [dismissed, setDismissed] = useState<DismissedTrigger | null>(null), [active, setActive] = useState(0);
+    const [caret, setCaret] = useState(-1);
+    const track = (area: HTMLTextAreaElement) => setCaret(area.ownerDocument.activeElement === area && area.selectionStart === area.selectionEnd ? area.selectionStart : -1);
+    useEffect(() => {
+      const area = input.current;
+      if (!area) return;
+      const changed = () => track(area);
+      area.addEventListener('selectionchange', changed);
+      return () => area.removeEventListener('selectionchange', changed);
+    }, [input]);
+    const trigger = readOnly ? null : composerTrigger(value, caret, dismissed);
+    const paper = Boolean(trigger?.paper);
+    const open = Boolean(trigger && (paper ? projectId : skills?.length && onSkill));
+    const objects = usePaperObjects(api, open && paper ? `/projects/${projectId}/manuscript/completions?mentions=1${taskId ? '&taskId=' + encodeURIComponent(taskId) : ''}` : null);
+    const query = trigger?.query ?? '';
+    const matches = useMemo(() => !open ? [] : paper ? rankMentions(objects ?? [], query) : matchSkills(skills!, query), [open, paper, query, skills, objects]);
+    useLayoutEffect(() => setActive(0), [query, paper, open, trigger?.start]);
     useEffect(() => { onSkillMenuOpenChange?.(open); }, [open, onSkillMenuOpenChange]);
     useEffect(() => {
       if (!pasted || readOnly) {
@@ -140,8 +180,11 @@ export function createConversation(api: ConversationApi) {
         historyState.current = resetPromptHistory();
       }
     }, [value]);
-    // Escape closes the menu until the text changes.
-    useEffect(() => { if (dismissed !== null && value !== dismissed) setDismissed(null); }, [value, dismissed]);
+    useEffect(() => { if (dismissed && value !== dismissed.value) setDismissed(null); }, [value, dismissed]);
+    function dismissHistoryTrigger(value: string) {
+      const last = composerTrigger(value, value.length);
+      setDismissed(last && { value, start: last.start });
+    }
     useEffect(() => {
       if (!canAttach && dragging) { dragDepth.current = 0; setDragging(false); }
     }, [canAttach, dragging]);
@@ -229,7 +272,43 @@ export function createConversation(api: ConversationApi) {
       submission.current = { alternate, parts: parts() };
       voice.finishAndSend();
     }
-    function pick(chosen: Skill) { onSkill?.(chosen); edit(''); input.current?.focus(); }
+    // Let the textarea own text undo. Only replay a chip change when the
+    // browser crosses the corresponding slash deletion in this draft.
+    type SkillEdit = { before: string; after: string; previous: Skill | null; chosen: Skill };
+    const skillHistory = useRef<{ undo: SkillEdit[]; redo: SkillEdit[] }>({ undo: [], redo: [] });
+    useLayoutEffect(() => {
+      skillHistory.current = { undo: [], redo: [] };
+    }, [projectId, taskId, editingQueued]);
+    function inputChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
+      const { undo, redo } = skillHistory.current;
+      const next = event.target.value, type = (event.nativeEvent as InputEvent).inputType;
+      if (type === 'historyUndo') {
+        const entry = undo.at(-1);
+        if (entry && value === entry.after && next === entry.before && skill?.id === entry.chosen.id) {
+          redo.push(undo.pop()!);
+          onSkill?.(entry.previous);
+        }
+      } else if (type === 'historyRedo') {
+        const entry = redo.at(-1);
+        if (entry && value === entry.before && next === entry.after && (skill?.id ?? null) === (entry.previous?.id ?? null)) {
+          undo.push(redo.pop()!);
+          onSkill?.(entry.chosen);
+        }
+      } else redo.length = 0;
+      track(event.target);
+      edit(next);
+    }
+    function pick(chosen: Skill | Mention) {
+      const area = input.current;
+      if (!area || !trigger) return;
+      const fallback = replaceTrigger(area, trigger, chosen);
+      if (!('token' in chosen)) {
+        if (fallback === undefined) skillHistory.current.undo.push({ before: value, after: area.value, previous: skill ?? null, chosen });
+        onSkill?.(chosen);
+      }
+      if (fallback !== undefined) edit(fallback);
+      setDismissed({ value: area.value, start: trigger.start });
+    }
     function focusAtEnd(area: HTMLTextAreaElement) {
       area.focus({ preventScroll: true });
       const end = area.value.length;
@@ -272,10 +351,10 @@ export function createConversation(api: ConversationApi) {
           menuOpen: open,
           editingQueued: Boolean(editingQueued && onCancelEdit),
         });
-        if (escapeAction === 'close-menu') {
+        if (escapeAction === 'close-menu' && trigger) {
           e.preventDefault();
           e.stopPropagation();
-          setDismissed(value);
+          setDismissed({ value, start: trigger.start });
           input.current?.focus();
           return;
         }
@@ -290,6 +369,7 @@ export function createConversation(api: ConversationApi) {
       }
       if (open && !composing && !e.altKey && !e.metaKey && !e.ctrlKey) {
         if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && matches.length) { e.preventDefault(); setActive(index => (index + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length); return; }
+        if (paper && objects === undefined && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return; }
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && matches.length) { e.preventDefault(); pick(matches[Math.min(active, matches.length - 1)]); return; }
       }
       if (voice.blocked() && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
@@ -304,7 +384,7 @@ export function createConversation(api: ConversationApi) {
             if (result) {
               e.preventDefault();
               historyState.current = result.state;
-              if (result.changed) { pendingCaret.current = 'up'; setDismissed(result.value); onChange(result.value, true); }
+              if (result.changed) { pendingCaret.current = 'up'; dismissHistoryTrigger(result.value); onChange(result.value, true); }
               return;
             }
           } else if (e.key === 'ArrowDown' && historyState.current.index !== -1 && isCaretOnLastLine(value, area.selectionEnd) && isOnLastVisualLine(area)) {
@@ -312,7 +392,7 @@ export function createConversation(api: ConversationApi) {
             if (result) {
               e.preventDefault();
               historyState.current = result.state;
-              if (result.changed) { pendingCaret.current = 'down'; setDismissed(result.value); onChange(result.value, true); }
+              if (result.changed) { pendingCaret.current = 'down'; dismissHistoryTrigger(result.value); onChange(result.value, true); }
               return;
             }
           }
@@ -375,10 +455,12 @@ export function createConversation(api: ConversationApi) {
       }} onAfterMutate={() => input.current?.focus({ preventScroll: true })}/>}
       {dragging && <div className="attachment-drop-hint">{t('Drop files to attach')}</div>}
       {imageHint && <p className="attachment-agent-hint">{t('Antigravity opens images through its file tools. For direct image input, choose Codex or Claude.')}</p>}
-      {open && <SkillMenu id={menuId} skills={matches} active={active} onActive={setActive} onPick={pick}/>}
+      {open && <CompletionMenu id={menuId} paper={paper} matches={matches} active={Math.min(active, matches.length - 1)}
+        empty={!paper ? t('No matching skills') : objects === undefined ? t('Loading…') : objects === null ? t('Source unavailable') : t('No matches')} onActive={setActive} onPick={pick}/>}
       {skill && <div className="composer-skill"><SkillChip skill={skill} onRemove={onSkill && !readOnly ? () => { onSkill(null); input.current?.focus(); } : undefined}/></div>}
-      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={e => edit(e.target.value)} onKeyDown={keyDown} onFocus={() => onFocusChange?.(true)} onBlur={() => onFocusChange?.(false)}
-        {...(onSkill && skills?.length ? { 'aria-autocomplete': 'list' as const, 'aria-controls': open ? menuId : undefined, 'aria-activedescendant': open && matches.length ? `${menuId}-${Math.min(active, matches.length - 1)}` : undefined } : {})}/>
+      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={inputChange} onSelect={e => track(e.currentTarget)} onKeyDown={keyDown}
+        onFocus={e => { track(e.currentTarget); onFocusChange?.(true); }} onBlur={() => { setCaret(-1); onFocusChange?.(false); }}
+        {...(projectId || onSkill && skills?.length ? { 'aria-autocomplete': 'list' as const, 'aria-controls': open ? menuId : undefined, 'aria-activedescendant': open && matches.length ? `${menuId}-${Math.min(active, matches.length - 1)}` : undefined } : {})}/>
       {voice.status}
       <div className="composer-footer">{typeof footer === 'function' ? footer(() => fileInput.current?.click()) : footer}{voice.button}{voice.busy ?
         <button type="button" className="send-button" disabled={!voice.recording} aria-label={t('Transcribe and send')} title={t('Transcribe and send')}
@@ -387,27 +469,11 @@ export function createConversation(api: ConversationApi) {
     </form>;
   }
 
-  function RequestCard({ request, agent, answerDrafts, onDone, onInteract }: { request: PendingRequest; agent: string; answerDrafts: Map<string, Record<string, string>>; onDone: () => void; onInteract?: () => void }) {
-    const [answers, updateAnswers] = useState<Record<string, string>>(() => answerDrafts.get(request.id) || {});
-    function setAnswers(next: Record<string, string>) { onInteract?.(); answerDrafts.set(request.id, next); updateAnswers(next); }
-    const [busy, setBusy] = useState(false), [error, setError] = useState('');
-    const questions = request.method.endsWith('requestUserInput') ? request.params.questions || [] : [];
-    async function respond(decision?: string) { onInteract?.(); setBusy(true); setError(''); try { await api('/requests/' + request.id, { decision, answers }); answerDrafts.delete(request.id); onDone(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
-    return <div className="request-card"><h3><Icon name={questions.length ? 'chat' : 'alert'} size={16}/>{questions.length ? t('{agent} needs your input', { agent }) : t('Approve this action')}</h3>
-      {questions.map((q: any) => <fieldset className="question" key={q.id}><legend>{q.question || q.header}</legend>{q.options?.length > 0 && <div className="answer-options">{q.options.map((option: any) => <button type="button" disabled={busy} aria-pressed={answers[q.id] === option.label} className={answers[q.id] === option.label ? 'selected' : ''} key={option.label} onClick={() => setAnswers({ ...answers, [q.id]: option.label })}>{option.label}{option.description && <small>{option.description}</small>}</button>)}</div>}{!(q.isOther === false && q.options?.length > 0) && <input disabled={busy} aria-label={q.question || q.header} placeholder={t('Or type your own answer')} value={answers[q.id] || ''} onChange={e => setAnswers({ ...answers, [q.id]: e.target.value })}/>}</fieldset>)}
-      {!questions.length && <><p>{request.params.reason || t('{agent} is requesting permission for this action.', { agent })}</p><pre>{request.params.command || (request.params.permissions ? JSON.stringify(request.params.permissions, null, 2) : request.params.grantRoot || t('Apply file changes'))}</pre></>}
-      {error && <p className="inline-error" role="alert">{error}</p>}<div className="button-row">{!questions.length && <button disabled={busy} className="button secondary" onClick={() => void respond('decline')}>{t('Decline')}</button>}<button disabled={busy || questions.some((q: any) => !answers[q.id]?.trim())} className="button primary" onClick={() => void respond(questions.length ? undefined : 'accept')}>{busy ? t('Submitting…') : questions.length ? t('Reply to {agent}', { agent }) : t('Allow this action')}</button></div>
-    </div>;
-  }
-
   // Commands arrive wrapped in the login shell that ran them, and files with
   // absolute paths; the chat shows the command itself and paths in the task.
   const shellCommand = (text: string) => text.match(/^\/bin\/(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/)?.[2] ?? text;
   const taskPath = (file: string, root: string) => root && file.startsWith(root + '/') ? file.slice(root.length + 1) : file;
-  // Items are named task:turn:item; a user message starts the next turn.
-  const turnOf = (item: TimelineItem) => item.type === 'user' ? null : item.id.split(':')[1] || null;
   const editedFiles = (item: TimelineItem, root: string) => item.text.split('\n').filter(Boolean).map(file => taskPath(file, root));
-  const toolState = (item: TimelineItem) => item.status === 'inProgress' ? 'running' : item.status === 'interrupted' ? 'stopped' : item.status && item.status !== 'completed' ? 'failed' : '';
 
   // Preserve names on historical messages from formerly shared workspaces.
   const senderOf = (author: Author | undefined) => ({ mine: !author, name: author?.name || '' });
@@ -487,8 +553,8 @@ export function createConversation(api: ConversationApi) {
   function UserMessage({ item, agent, onRevealChat, groupedWithPrevious, groupedWithNext, continuesSteer, editDisabled = false, onEditMessage }: { item: TimelineItem; agent: string; onRevealChat?: (note: NoteSummary) => void } & UserMessageRowOptions) {
     const sender = senderOf(item.meta?.author);
     const speaker = sender.mine ? 'You' : sender.name;
-    const notes = item.meta?.notes || readNotesInstructions(item.text);
-    if (notes) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
+    const notes = messageNotes(item);
+    if (notes.length) return <NotesMessage item={item} notes={notes} onRevealChat={onRevealChat} groupedWithPrevious={groupedWithPrevious} groupedWithNext={groupedWithNext} continuesSteer={continuesSteer} editDisabled={editDisabled} onEditMessage={onEditMessage}/>;
     const { skill, feedback, sendsFeedback, build, attachments, browserResources } = item.meta || {};
     const intent = resolveUserMessageIntent(item);
     const copyableText = extractUserCopyText(item);
@@ -518,7 +584,7 @@ export function createConversation(api: ConversationApi) {
     const hasBubbleContent = Boolean(item.text?.trim() || skill || feedback || browserResources?.length || others.length);
     const mediaOnly = images.length > 0 && !hasBubbleContent;
     const mediaAboveText = images.length > 0 && hasBubbleContent;
-    const canEdit = Boolean(onEditMessage && (item.text.trim() || skill));
+    const canEdit = Boolean(onEditMessage && (authorText(item) || skill));
     if (mediaOnly) {
       return <article className="message user message-media-only" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} data-grouped-prev={groupedWithPrevious ? 'true' : undefined} data-grouped-next={groupedWithNext ? 'true' : undefined} aria-label={senderLabel(sender, item.createdAt)}>
         <SenderName sender={sender}/>
@@ -583,10 +649,12 @@ export function createConversation(api: ConversationApi) {
       const speaker = item.meta?.advisor || agent;
       return <article className="message assistant" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={`${speaker}, ${time(item.createdAt)}`}>{item.meta?.advisor && <div className="message-author"><BrandIcon name="chatgpt" size={14}/>{item.meta.advisor}</div>}<div className="message-body markdown"><Markdown text={item.text} streaming={item.status === 'inProgress'}/></div><AssistantMessageActions item={item} alwaysVisible={isLatestAssistant} canReply={canReply} onReply={onReplyToResponse ? () => onReplyToResponse(item, speaker) : undefined} canFork={canFork} onFork={onForkFromResponse ? () => onForkFromResponse(item) : undefined}/></article>;
     }
+    const answers = item.meta?.answered && <AnsweredQuestions item={item}/>;
+    if (answers && answersReplaceTool(item)) return answers;
+    const state = toolState(item);
     const files = item.type === 'files' ? editedFiles(item, root) : [];
     const label = toolLabel(item, root);
     const detail = item.type === 'files' ? null : item.detail;
-    const state = toolState(item);
     // A running worker's latest active step shows on its delegation line, as with a subagent.
     const latest = state === 'running'
       ? (steps?.findLast(step => step.type !== 'assistant' && toolState(step) === 'running') ?? steps?.findLast(step => step.type !== 'assistant'))
@@ -605,11 +673,11 @@ export function createConversation(api: ConversationApi) {
       {isWorkflowRow && item.changes?.length ? <FileDiffs changes={item.changes} files={item.changes.map(change => change.path)}/> : null}
       {stoppable && state === 'running' && <StopWorker item={item}/>}
     </details>;
-    return pages && item.pages?.length ? <>{row}<PageStrip items={[item]}/></> : row;
+    return <>{answers}{row}{pages && Boolean(item.pages?.length) && <PageStrip items={[item]}/>}</>;
   });
 
   // Consecutive commands, edits and tool calls fold into one line that opens to the list.
-  function ToolGroup({ items, agent, root, steps, nextAssistantCreatedAt }: { items: TimelineItem[]; agent: string; root: string; steps: Map<string, TimelineItem[]>; nextAssistantCreatedAt?: number }) {
+  function ToolGroup({ items, agent, root, steps, nextAssistantCreatedAt, pages = true }: { pages?: boolean; items: TimelineItem[]; agent: string; root: string; steps: Map<string, TimelineItem[]>; nextAssistantCreatedAt?: number }) {
     // The thread reuses its elements, so the summary follows a language change itself.
     useLanguage();
     const summary = toolSummary(items, item => editedFiles(item, root));
@@ -620,12 +688,23 @@ export function createConversation(api: ConversationApi) {
         const hasNested = Boolean(childSteps?.some(child => steps.has(child.id)));
         return <TimelineEntry key={item.id} item={item} agent={agent} root={root} pages={false} steps={childSteps} allSteps={hasNested ? steps : undefined}/>;
       })}</div>
-    </details><PageStrip items={items}/></>;
+    </details>{pages && <PageStrip items={items}/>}</>;
+  }
+
+  // A finished turn's steps, and what the agent said between them, as one line.
+  function TurnProcessRow({ process, steps, answeredAt, startsOpen, children }: { process: TurnProcess; steps: Map<string, TimelineItem[]>; answeredAt?: number; startsOpen: (turn: string) => boolean; children: ReactNode }) {
+    useLanguage();
+    const [open] = useState(() => startsOpen(process.turn));
+    const { durationMs } = deriveWorkGroupDuration(process.items, { nextAssistantCreatedAt: answeredAt, allSteps: steps });
+    const count = process.items.length;
+    return <details className="turn-process" open={open}><summary><Icon name="chevronRight" size={13}/><span>{durationMs === null ? tn(count, '{n} step', '{n} steps') : t('Worked for {duration}', { duration: formatElapsedDuration(durationMs) })}</span></summary>
+      <div className="turn-process-items">{children}</div>
+    </details>;
   }
 
   function timelineEntries(items: TimelineItem[]) {
     const entries: TimelineItem[][] = [];
-    const message = (item: TimelineItem) => item.type === 'user' || item.type === 'assistant' || (isPlayground && item.type === 'demo-progress');
+    const message = (item: TimelineItem) => item.type === 'user' || item.type === 'assistant' || Boolean(item.meta?.answered) || (isPlayground && item.type === 'demo-progress');
     for (const item of items) {
       const last = entries[entries.length - 1];
       if (!message(item) && last && !message(last[0])) last.push(item); else entries.push([item]);
@@ -635,15 +714,16 @@ export function createConversation(api: ConversationApi) {
 
   function Activity({ runtimes, manualSettingsVersion = 0, relatedTasks, onOpenTask, onForkedTask, targetMessageId, targetMessageSeq = 0, onTargetMessageHandled, onInteract, primary = true, onRevealQuote, task, runtime, reconnecting, onReconnect, skills, composer, answerDrafts, items, loading, loadError, retry, requests, refresh, onTaskSaved, reportError, pause, pausing, openReview, feedback, connection, errorActions }: { runtimes: Partial<Record<AgentId, RuntimeStatus>>; manualSettingsVersion?: number; relatedTasks: Task[]; onOpenTask: (id: string) => void; onForkedTask?: (task: Task, prefill?: { text: string; skillId: string | null }) => void; targetMessageId?: string | null; targetMessageSeq?: number; onTargetMessageHandled?: () => void; onInteract?: () => void;
     /** The open task's chat, which the page's controls name; others are chats in tabs beside it. */
-    primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, Record<string, string>>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
+    primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, AnswerDraft>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
     const input = useRef<HTMLTextAreaElement>(null);
     const composerFormRef = useRef<HTMLFormElement>(null);
+    const heldNoticeRef = useRef<HTMLDivElement>(null);
     const stashMenuId = useId();
     const lang = useLanguage();
     const reviewNotes = reviewDraft(task.id), notes = useReviewDraft(task.id);
     const [savingModel, setSavingModel] = useState(false);
     const [savingPermissions, setSavingPermissions] = useState(false);
-    const { text: draft, sending } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
+    const { text: draft, sending, held } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
     const files = useAttachmentDraft(`papilot:files:task:${task.id}`);
     const browserResources = useBrowserResourceDraft(`papilot:browser-resources:task:${task.id}`);
     const pasted = usePastedTextDraft(`papilot:draft:pasted:${task.id}`);
@@ -685,6 +765,19 @@ export function createConversation(api: ConversationApi) {
     const [skill, setSkill] = useState<Skill | null>(() => skills.find(item => item.id === browserStorage.getItem('papilot:draft-skill:' + task.id)) || null);
     const restoringSkill = useRef(browserStorage.getItem('papilot:draft-skill:' + task.id));
     useEffect(() => {
+      const clear = (clearedId: string) => {
+        if (restoringSkill.current === clearedId) restoringSkill.current = null;
+        setSkill(current => current?.id === clearedId ? null : current);
+      };
+      let listeners = draftSkillClearedListeners.get(task.id);
+      if (!listeners) draftSkillClearedListeners.set(task.id, listeners = new Set());
+      listeners.add(clear);
+      return () => {
+        listeners.delete(clear);
+        if (!listeners.size) draftSkillClearedListeners.delete(task.id);
+      };
+    }, [task.id]);
+    useEffect(() => {
       const saved = skills.find(item => item.id === restoringSkill.current);
       if (saved) { restoringSkill.current = null; setSkill(saved); }
     }, [skills]);
@@ -714,9 +807,7 @@ export function createConversation(api: ConversationApi) {
     // A chat the author scrolled back through opens at the same place; one that
     // was following the latest messages opens at the end, as before.
     const place = 'chat:' + task.id, back = useRef(readPlace<number>(place));
-    const shouldFollow = useRef(back.current === undefined);
-    const jumpingUpRef = useRef(false);
-    const jumpTimerRef = useRef<number | null>(null);
+    const [follow] = useState(() => new ScrollFollow(back.current === undefined));
     const [following, setFollowing] = useState(back.current === undefined);
     const { unreadBoundaryId, settleAndDismiss } = useTaskVisitWatermark({ taskId: task.id, taskUpdatedAt: task.updatedAt, items, loading, nearBottom: following, suppressSettle: Boolean(targetMessageId), panelRef });
     // A hidden chat (the Review tab on a phone) has no size yet; it goes back when shown.
@@ -724,21 +815,73 @@ export function createConversation(api: ConversationApi) {
     function goBack() {
       const box = scroller.current, top = back.current;
       if (!box || top === undefined || !box.clientHeight) return;
-      box.scrollTop = top;
+      box.scrollTop = top; follow.moved(box);
       if (Math.abs(box.scrollTop - top) < 2 || settled.current) back.current = undefined;
     }
     useLayoutEffect(goBack, [items, requests, loading]);
     const noteResults = useNoteResults();
-    useLayoutEffect(() => { if (noteResults?.selected) { back.current = undefined; shouldFollow.current = false; setFollowing(false); } }, [noteResults?.selected, noteResults?.reveal]);
-    function clearJumpingUp() {
-      jumpingUpRef.current = false;
-      if (jumpTimerRef.current !== null) {
-        viewOf(scroller.current).clearTimeout(jumpTimerRef.current);
-        jumpTimerRef.current = null;
+    useLayoutEffect(() => { if (noteResults?.selected) stopFollowing(); }, [noteResults?.selected, noteResults?.reveal]);
+    // Something else in the chat is being shown, such as a search match.
+    const stopFollowing = useCallback(() => { back.current = undefined; follow.following = false; setFollowing(false); }, [follow]);
+    function latest() { back.current = undefined; follow.following = true; setFollowing(true); setScrolledUpForCollapse(false); setManuallyExpanded(false); const box = scroller.current; if (box) { box.scrollTop = box.scrollHeight; follow.moved(box); } }
+    function followScroll() {
+      const box = scroller.current;
+      if (!box || back.current !== undefined) return;
+      setFollowing(follow.following);
+      setScrolledUpForCollapse(!follow.following && distanceFromEnd(box) >= COLLAPSE_MIN_SCROLL_UP_PX);
+      if (follow.following) setManuallyExpanded(false);
+      savePlace(place, follow.following ? undefined : Math.round(box.scrollTop));
+    }
+    // The gesture itself counts, before the scroll it causes: new text would
+    // otherwise pull the view down again in between.
+    function scrollIntent(direction: number, target: EventTarget) {
+      const box = scroller.current;
+      if (!box || !direction || back.current !== undefined) return;
+      if (canScrollInside(box, target, direction)) return;
+      const before = follow.following;
+      if (direction < 0) follow.up(box); else follow.down(box);
+      if (follow.following !== before) followScroll();
+    }
+    function onWheel(event: React.WheelEvent) {
+      if (!event.ctrlKey) scrollIntent(verticalDelta(event.deltaX, event.deltaY), event.target);
+    }
+    const lastTouch = useRef<React.Touch | null>(null);
+    function onTouchStart(event: React.TouchEvent) { lastTouch.current = event.touches.length === 1 ? event.touches[0] : null; }
+    function onTouchMove(event: React.TouchEvent) {
+      if (!lastTouch.current || event.touches.length !== 1) return;
+      const next = event.touches[0], dx = lastTouch.current.clientX - next.clientX, dy = lastTouch.current.clientY - next.clientY;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) > 3) {
+        lastTouch.current = next;
+        scrollIntent(verticalDelta(dx, dy), event.target);
       }
     }
-    useEffect(() => clearJumpingUp, [task.id]);
-    function latest() { clearJumpingUp(); back.current = undefined; shouldFollow.current = true; setFollowing(true); setScrolledUpForCollapse(false); setManuallyExpanded(false); if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }
+    function onScrollKey(event: React.KeyboardEvent) {
+      const target = event.target as Element;
+      if (event.defaultPrevented || target.closest('input, textarea, select')) return;
+      if (event.key === ' ' && !target.closest('button, summary')) scrollIntent(event.shiftKey ? -1 : 1, target);
+      else if (['PageUp', 'Home', 'ArrowUp'].includes(event.key)) scrollIntent(-1, target);
+      else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) scrollIntent(1, target);
+    }
+    // Older Safari has no scrollend. Keep the same gesture boundary there
+    // by waiting for scroll events to stop.
+    useEffect(() => {
+      const box = scroller.current;
+      if (!box || 'onscrollend' in viewOf(box)) return;
+      let timer: ReturnType<typeof setTimeout>;
+      const scrolling = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => follow.settled(), 100);
+      };
+      box.addEventListener('scroll', scrolling);
+      return () => { clearTimeout(timer); box.removeEventListener('scroll', scrolling); };
+    }, [follow]);
+    function onScrolled() {
+      const box = scroller.current;
+      // A hidden chat has no size, and its scroll is not the author's.
+      if (!box?.clientHeight) return;
+      if (back.current !== undefined) { follow.moved(box); return; }
+      follow.scrolled(box); followScroll();
+    }
     const awaitingManual = task.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply';
     const [manualExecutor, setManualExecutor] = useState<ManualExecutorPreview | null | undefined>(undefined);
     const [manualOverride, setManualOverride] = useState<{ agent: AgentId; model: string; effort: string } | null>(null);
@@ -753,12 +896,11 @@ export function createConversation(api: ConversationApi) {
       : null;
     const effectiveManualExecutor = manualOverride ?? (manualExecutor ? { agent: manualExecutor.agent, model: manualExecutor.model || '', effort: manualExecutor.effort || '' } : fallbackManualExecutor);
     const queuedRuns = task.queuedRuns ?? [];
-    useEffect(() => { if (shouldFollow.current && !searchOpenRef.current && !scroller.current?.querySelector(':popover-open')) latest(); }, [items, requests, awaitingManual, queuedRuns.length]);
+    useEffect(() => { if (follow.following && !searchOpenRef.current && !scroller.current?.querySelector(':popover-open')) latest(); }, [items, requests, awaitingManual, queuedRuns.length]);
     useEffect(() => {
-      if (!scroller.current) return;
-      // Made by the scroller's own window, which may be the chat's pop-out.
-      const observer = new (viewOf(scroller.current) as typeof window).ResizeObserver(() => { if (back.current !== undefined) goBack(); else if (shouldFollow.current) latest(); });
-      observer.observe(scroller.current); return () => observer.disconnect();
+      const box = scroller.current;
+      if (!box || !threadRef.current) return;
+      return preserveReadingPosition(box, threadRef.current, () => back.current === undefined && !follow.following, () => { if (back.current !== undefined) goBack(); else if (follow.following) latest(); else follow.moved(box); });
     }, []);
     const feedbackCount = task.mode === 'review' ? 0 : pendingReviewFeedback(task.review);
     const combinedDraftText = useMemo(() => joinDraftWithPastedText(draft, pasted.chunks), [draft, pasted.chunks]);
@@ -952,9 +1094,11 @@ export function createConversation(api: ConversationApi) {
       stash.store.remove(entry.id);
       if (!stash.store.getSnapshot().entries.length) setStashMenuAnchor(null);
     }
+    const sendsFiles = !awaitingManual && !editingQueued;
+    const uploading = sendsFiles && (files.uploading || browserResources.uploading), failedUpload = sendsFiles && (files.failed || browserResources.failed);
     const hasComposerDraft = awaitingManual
       ? Boolean(draft.trim())
-      : Boolean(draft.trim() || pasted.chunks.length || skill || files.files.length || browserResources.resources.length || readyReview.notes.length || readyReview.instructions.trim());
+      : Boolean(draft.trim() || pasted.chunks.length || skill || uploading || files.files.length || browserResources.resources.length || readyReview.notes.length || readyReview.instructions.trim());
     const hasSendableContent = Boolean(hasComposerDraft || (!awaitingManual && feedbackCount));
     const canSend = editingQueued
       ? Boolean(editingDraftText.trim() || editingQueued.skill || editingQueued.attachments?.length)
@@ -997,7 +1141,7 @@ export function createConversation(api: ConversationApi) {
       } catch (e) { reportError(e); }
       finally { setBusyQueuedRunId(null); }
     }
-    async function submit(submitOptions?: { alternate?: boolean }) {
+    async function submit(submitOptions?: { alternate?: boolean; dispatch?: ComposerDispatchMode }) {
       if (editingQueued) {
         if (savingQueuedEdit || blocked) return;
         const trimmed = editingDraftText.trim();
@@ -1023,8 +1167,19 @@ export function createConversation(api: ConversationApi) {
         }
         return;
       }
-      if (savingPermissions || savingModel || composer.sending || ['uncertain', 'deleting'].includes(task.status) || task.preparation || (!awaitingManual && (files.draft.getSnapshot().blocked || browserResources.draft.getSnapshot().blocked))) return;
+      if (savingPermissions || savingModel || composer.sending || ['uncertain', 'deleting'].includes(task.status) || task.preparation) return;
       if (isPlayground && canSend) { requestPlaygroundDownload(); return; }
+      // Resolve at the user's submit action. Preferences can change during an upload.
+      const resolvedMode = submitOptions?.dispatch ?? resolveComposerDispatchMode({
+        running: isRunning,
+        defaultBehavior: followUpBehavior,
+        alternateModifier: Boolean(submitOptions?.alternate),
+      });
+      if (!awaitingManual) {
+        const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
+        if (uploads.some(upload => upload.failed)) return;
+        if (uploads.some(upload => upload.uploading)) { composer.hold({ dispatch: resolvedMode, draft: heldDraft() }); return; }
+      }
       if (awaitingManual) {
         const chosenExecutor = manualOverride ?? fallbackManualExecutor;
         const executorPayload = chosenExecutor
@@ -1034,7 +1189,7 @@ export function createConversation(api: ConversationApi) {
           if (composer.text.trim()) onInteract?.();
           if (await composer.submit('draft', message => api('/tasks/' + task.id + '/manual-reply', { reply: message.text, requestKey: message.requestKey, ...(executorPayload ? { executor: executorPayload } : {}) }))) {
             settleAndDismiss();
-            shouldFollow.current = true;
+            follow.following = true;
             refresh();
           }
         } catch (e) { reportError(e); }
@@ -1046,26 +1201,82 @@ export function createConversation(api: ConversationApi) {
       const submitted = reviewSubmission(reviewNotes.getSnapshot(), joinDraftWithPastedText(composer.text, submittedPasted), skill?.id);
       const combinedInstructions = [pastedPart, submitted.instructions.trim()].filter(Boolean).join('\n\n');
       const source = !composer.text.trim() && !submittedPasted.length && !skill && !attached.length && !capturedResources.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
-      const resolvedMode = resolveComposerDispatchMode({
-        running: isRunning,
-        defaultBehavior: followUpBehavior,
-        alternateModifier: Boolean(submitOptions?.alternate),
-      });
-      const dispatch: FollowUpBehavior | undefined = resolvedMode === 'send' ? undefined : resolvedMode;
+      const dispatch = resolvedMode === 'send' ? undefined : resolvedMode;
       if (canSend) onInteract?.();
+      const sentAt = Date.now();
       reviewNotes.setBusy(true);
       try {
         let sentText = '';
         if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), combinedInstructions, resourceInputs, dispatch)) {
           settleAndDismiss();
           if (source === 'draft' && sentText) composerHistory.record(sentText);
-          reviewNotes.clear(submitted); pasted.draft.clear(submittedPasted); files.draft.clear(attached); browserResources.draft.clear(capturedResources); shouldFollow.current = true;
-          if (skill) setSkill(current => current === skill ? null : current);
+          reviewNotes.clear(submitted); pasted.draft.clear(submittedPasted); files.draft.clear(attached); browserResources.draft.clear(capturedResources); follow.following = true;
+          // The keys of the message just sent no longer hold a question back; those of the next one do.
+          if (lastKeystroke.current <= sentAt) lastKeystroke.current = 0;
+          if (skill) {
+            setSkill(current => current === skill ? null : current);
+            // The chat may have closed or remounted since; clear storage and notify any mounted instance for this task.
+            if (browserStorage.getItem('papilot:draft-skill:' + task.id) === skill.id) browserStorage.removeItem('papilot:draft-skill:' + task.id);
+            notifyDraftSkillCleared(task.id, skill.id);
+          }
           refresh();
         }
       } catch (e) { reportError(e); }
       finally { reviewNotes.setBusy(false); }
     }
+    // Sent while a file was still uploading: it goes once the file is there.
+    // Editing the draft means it was not ready after all.
+    // A chat that just opened gets its skill back once the skills are there.
+    const returningSkill = !skill && restoringSkill.current && (!skills.length || skills.some(item => item.id === restoringSkill.current)) ? restoringSkill.current : null;
+    function heldDraft() {
+      const draftNotes = reviewNotes.getSnapshot();
+      return JSON.stringify([composer.text, pasted.draft.getSnapshot().chunks, skill?.id ?? returningSkill, draftNotes.notes, draftNotes.instructions,
+        files.draft.getSnapshot().entries.map(entry => entry.key), browserResources.draft.getSnapshot().entries.map(entry => entry.key)]);
+    }
+    function sendHeld() {
+      if (!composer.held) return;
+      const uploads = [files.draft.getSnapshot(), browserResources.draft.getSnapshot()];
+      if (uploads.some(upload => upload.failed) || awaitingManual || editingQueued || blocked || composer.held.draft !== heldDraft()) { composer.release(); return; }
+      if (!canSendHeld(task.id) || uploads.some(upload => upload.uploading) || composer.sending || savingModel || savingPermissions || returningSkill) return;
+      void submit({ dispatch: composer.held.dispatch });
+    }
+    const sendHeldRef = useRef(sendHeld); sendHeldRef.current = sendHeld;
+    useEffect(sendHeld);
+    // The workspace can send in the background. A host that only authorizes
+    // the selected task leaves the hold on the draft until the chat reopens.
+    useEffect(() => {
+      composer.unwatch?.();
+      return () => {
+        if (!composer.held || !canSendHeld(task.id)) return;
+        const check = () => { sendHeldRef.current(); if (!composer.held) composer.unwatch?.(); };
+        const stops = [files.draft, browserResources.draft, composer].map(source => source.subscribe(check));
+        composer.unwatch = () => { composer.unwatch = null; for (const stop of stops) stop(); };
+      };
+    }, []);
+    useEffect(() => {
+      const panel = panelRef.current;
+      if (!held || !panel) return;
+      const view = viewOf(panel), doc = panel.ownerDocument;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return;
+        const target = event.target as Element | null;
+        // Only fall back to the last active panel when focus is on the body
+        // and Search is closed. Explicit composer focus wins over an open search.
+        const onBody = target === doc.body;
+        if (onBody && (searchOpenRef.current || !chatOwnsFind(panel, event))) return;
+        const regions = [composerFormRef.current, heldNoticeRef.current];
+        if (!regions.some(region => (onBody || region?.contains(target)) && isRegionUsable(region, doc))) return;
+        if (hasVisibleOverlay(doc)) return;
+        event.preventDefault(); event.stopPropagation(); composer.release();
+      };
+      view.addEventListener('keydown', onKeyDown);
+      return () => view.removeEventListener('keydown', onKeyDown);
+    }, [held]);
+    const lastKeystroke = useRef(0);
+    const noteKeystroke = () => { lastKeystroke.current = Date.now(); };
+    const docked = useDockedRequests(requests, lastKeystroke, panelRef);
+    const waitingText = requests.some(request => questionsOf(request).length) ? t('{agent} has a question for you', { agent: workingAgentName(task) }) : t('{agent} needs your approval', { agent: workingAgentName(task) });
+    const announcement = held ? t('Sending once the attachment is ready…') : docked.request || docked.held ? waitingText : '';
     const canAnnotateChat = task.mode !== 'review' && !awaitingManual && !blocked && !notes.busy;
 
     const clearSearchFallbackMarks = useCallback(() => {
@@ -1105,9 +1316,7 @@ export function createConversation(api: ConversationApi) {
       let wrapped = ((index % matches.length) + matches.length) % matches.length;
       let target = matches[wrapped];
       if (scroll) {
-        back.current = undefined;
-        shouldFollow.current = false;
-        setFollowing(false);
+        stopFollowing();
         if (revealDetailsForRange(target.range) && threadRef.current && searchQueryRef.current.trim()) {
           const targetIndex = wrapped;
           const queryAtJump = searchQueryRef.current;
@@ -1221,13 +1430,12 @@ export function createConversation(api: ConversationApi) {
       if (!threadEl || !box || !target.chat) return;
       const { range, article } = resolveChatAnnotationRange(threadEl, target);
       if (!range && !article) return;
-      back.current = undefined;
-      shouldFollow.current = false;
-      setFollowing(false);
+      stopFollowing();
       if (range) {
         revealDetailsForRange(range);
         scrollRangeIntoView(box, range, article);
       } else if (article) {
+        revealFolds(article);
         const reduced = viewOf(box).matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
         article.scrollIntoView({ block: 'center', behavior: reduced ? 'instant' : 'smooth' });
       }
@@ -1395,17 +1603,17 @@ export function createConversation(api: ConversationApi) {
 
     const handleReplyToResponse = useCallback((item: TimelineItem, speaker: string) => {
       const threadEl = threadRef.current;
-      let renderedPlainText: string | undefined;
+      let nodes: Text[] = [];
       if (threadEl) {
         const article = Array.from(threadEl.querySelectorAll<HTMLElement>('.message[data-item-id]'))
           .find(el => el.dataset.itemId === item.id);
         const body = article?.querySelector<HTMLElement>('.message-body');
-        if (body) {
-          renderedPlainText = collectMessageTextNodes(body).map(node => node.data).join('');
-        }
+        if (body) nodes = collectMessageTextNodes(body);
       }
-      const mark = buildReplyToResponseMark(item, speaker, renderedPlainText);
+      const rendered = nodes.map(node => node.data).join('');
+      const mark = buildReplyToResponseMark(item, speaker, rendered);
       if (!mark) return;
+      if (rendered.trim()) mark.quote = sourceBetween(textPieces(nodes), mark.chat!.startOffset!, mark.chat!.endOffset!);
       reviewNotes.add(mark, true);
       latestCallbacksRef.current.onInteract?.();
     }, [reviewNotes]);
@@ -1523,10 +1731,9 @@ export function createConversation(api: ConversationApi) {
         latestCallbacksRef.current.onTargetMessageHandled?.();
         return;
       }
-      back.current = undefined;
-      shouldFollow.current = false;
-      setFollowing(false);
-      clearJumpingUp();
+      stopFollowing();
+      // It may be inside a finished turn's folded steps.
+      revealFolds(article);
       const view = viewOf(box);
       const reduced = view.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
       const boxRect = box.getBoundingClientRect();
@@ -1595,23 +1802,18 @@ export function createConversation(api: ConversationApi) {
       const nextTop = Math.max(0, Math.min(maxTop, box.scrollTop + (targetRect.top - boxRect.top) - TIMELINE_MINIMAP_TARGET_OFFSET));
       back.current = undefined;
       const distFromBottom = Math.max(0, box.scrollHeight - nextTop - box.clientHeight);
-      const nearEnd = distFromBottom < 90;
+      const nearEnd = distFromBottom <= RESUME_DISTANCE_PX;
       const reduced = viewOf(box).matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-      clearJumpingUp();
-      if (!nearEnd && !reduced && Math.abs(box.scrollTop - nextTop) > 1) {
-        jumpingUpRef.current = true;
-        jumpTimerRef.current = viewOf(box).setTimeout(() => {
-          jumpingUpRef.current = false;
-          jumpTimerRef.current = null;
-        }, 800);
-      }
-      shouldFollow.current = nearEnd;
+      follow.following = nearEnd;
       setFollowing(nearEnd);
       setScrolledUpForCollapse(distFromBottom >= COLLAPSE_MIN_SCROLL_UP_PX);
       if (nearEnd) setManuallyExpanded(false);
       savePlace(place, nearEnd ? undefined : Math.round(nextTop));
       box.scrollTo({ top: nextTop, behavior: reduced ? 'instant' : 'smooth' });
     }, [place]);
+    // Turns seen at work here: one that finishes while the author reads its
+    // steps stays unfolded, so the text does not go away under them.
+    const liveTurns = useRef(new Set<string>());
     const thread = useMemo(() => {
       // Collaboration workers' steps belong under their delegation, not in the thread.
       const steps = new Map<string, TimelineItem[]>(), lines = new Set(items.map(item => item.id));
@@ -1619,7 +1821,10 @@ export function createConversation(api: ConversationApi) {
       for (const item of items) if (nested(item)) { const list = steps.get(item.parent!); if (list) list.push(item); else steps.set(item.parent!, [item]); }
       const entries = timelineEntries(visibleTimeline(items).filter(item => item.type !== 'reviewOutput' && !nested(item)).map(item => review && item.type === 'assistant' ? { ...item, text: aiReviewSummary(item.text) } : item));
       const rowFlags = computeMessageRowFlags(entries);
-      return entries.flatMap((entry, index, all) => {
+      const open = openTurns(entries, task), processes = turnProcesses(entries, open);
+      for (const turn of open) liveTurns.current.add(turn);
+      // One entry, or the part of it that stays when the rest of its turn folds.
+      const row = (entry: TimelineItem[], index: number, { pages = true, whole = true } = {}) => {
         const flags = rowFlags[index];
         const childSteps = steps.get(entry[0].id);
         const hasNested = Boolean(childSteps?.some(child => steps.has(child.id)));
@@ -1627,11 +1832,10 @@ export function createConversation(api: ConversationApi) {
         let turnUserId: string | undefined;
         if (hasDispatch) {
           for (let i = index - 1; i >= 0; i--) {
-            if (all[i][0].type === 'user') { turnUserId = all[i][0].id; break; }
+            if (entries[i][0].type === 'user') { turnUserId = entries[i][0].id; break; }
           }
         }
-        const next = all[index + 1];
-        const nextItem = next?.[0];
+        const nextItem = entries[index + 1]?.[0];
         const isSingleMessage = entry.length === 1 && (entry[0].type === 'user' || entry[0].type === 'assistant' || (isPlayground && entry[0].type === 'demo-progress'));
         const entryTurn = turnOf(entry[entry.length - 1]);
         const nextAssistantCreatedAt =
@@ -1641,31 +1845,32 @@ export function createConversation(api: ConversationApi) {
           (!entryTurn || !turnOf(nextItem) || turnOf(nextItem) === entryTurn)
             ? nextItem.createdAt
             : undefined;
-        const shown = hasDispatch
+        return hasDispatch
           ? <Fragment key={entry[0].id}>
               <CollaborationDispatchCard
                 items={entry}
                 steps={steps}
                 turnUserId={turnUserId}
-                renderItem={item => {
-                  const itemSteps = steps.get(item.id);
-                  const itemNested = Boolean(itemSteps?.some(child => steps.has(child.id)));
-                  return <TimelineEntry key={item.id} item={item} agent={agent} root={root} pages={false} steps={itemSteps} allSteps={itemNested ? steps : undefined}/>;
+                renderItem={(item, rowSteps) => {
+                  const itemSteps = rowSteps.get(item.id);
+                  const itemNested = Boolean(itemSteps?.some(child => rowSteps.has(child.id)));
+                  return <TimelineEntry key={item.id} item={item} agent={agent} root={root} pages={false} steps={itemSteps} allSteps={itemNested ? rowSteps : undefined}/>;
                 }}
               />
               <PageStrip items={entry}/>
             </Fragment>
           : entry.length > 1
-            ? <ToolGroup key={entry[0].id} items={entry} agent={agent} root={root} steps={steps} nextAssistantCreatedAt={nextAssistantCreatedAt}/>
+            ? <ToolGroup key={entry[0].id} items={entry} agent={agent} root={root} steps={steps} nextAssistantCreatedAt={nextAssistantCreatedAt} pages={pages}/>
             : <TimelineEntry
                 key={entry[0].id}
                 item={entry[0]}
                 agent={agent}
                 root={root}
+                pages={pages}
                 steps={childSteps}
                 allSteps={hasNested ? steps : undefined}
                 nextAssistantCreatedAt={nextAssistantCreatedAt}
-                standalone={!isSingleMessage}
+                standalone={!isSingleMessage && whole}
                 onRevealChat={revealChatTarget}
                 groupedWithPrevious={flags.groupedWithPrevious}
                 groupedWithNext={flags.groupedWithNext}
@@ -1678,16 +1883,36 @@ export function createConversation(api: ConversationApi) {
                 canFork={canForkTask}
                 onForkFromResponse={handleForkFromResponse}
               />;
-        const withDivider = unreadBoundaryId && entry.length === 1 && entry[0].id === unreadBoundaryId
-          ? [<VisitWatermarkDivider key={`visit-watermark:${entry[0].id}`}/>, shown]
-          : [shown];
+      };
+      const startsUnread = (index: number) => Boolean(unreadBoundaryId) && entries[index].length === 1 && entries[index][0].id === unreadBoundaryId;
+      const divider = <VisitWatermarkDivider key={`visit-watermark:${unreadBoundaryId}`}/>;
+      return entries.flatMap((entry, index, all) => {
+        const next = all[index + 1], process = processes.get(index), shown: ReactNode[] = [];
+        if (process) {
+          if (process.at === index) {
+            const folded = [...process.folded];
+            if (folded.some(([at]) => startsUnread(at))) shown.push(divider);
+            const answeredAt = all.findLast(([item]) => item.type === 'assistant' && turnOf(item) === process.turn && !process.items.includes(item))?.[0].createdAt;
+            shown.push(
+              <TurnProcessRow key={'process:' + process.key} process={process} steps={steps} answeredAt={answeredAt} startsOpen={turn => liveTurns.current.has(turn) && !follow.following}>
+                {folded.map(([at, items]) => row(items, at, { pages: false }))}
+              </TurnProcessRow>,
+              <PageStrip key={'pages:' + process.key} items={process.items}/>,
+            );
+          }
+          // Each on a line of its own: a group would hide them again.
+          for (const item of entry) if (!process.folded.get(index)!.includes(item)) shown.push(row([item], index, { whole: false }));
+        } else {
+          if (startsUnread(index)) shown.push(divider);
+          for (const part of apartFromFailures(entry)) shown.push(row(part, index, { whole: part === entry }));
+        }
         // A finished turn that changed files ends with where it changed the paper.
         const turn = turnOf(entry[0]);
-        if (!turn || (next && (next[0].type !== 'user' && turnOf(next[0]) === turn)) || (!next && active)) return withDivider;
+        if (!turn || (next && (next[0].type !== 'user' && turnOf(next[0]) === turn)) || (!next && active)) return shown;
         const edits = all.filter(other => turnOf(other[0]) === turn).flat().filter(item => (item.type === 'files' || (item.type === 'tool' && (item.text.startsWith('workflow_delegate') || item.text.startsWith('workflow_race')))) && item.changes?.length);
-        return edits.length ? [...withDivider, <ChangeSummary key={turn + ':changes'} items={edits}/>] : withDivider;
+        return edits.length ? [...shown, <ChangeSummary key={turn + ':changes'} items={edits}/>] : shown;
       });
-    }, [items, review, agent, root, active, revealChatTarget, unreadBoundaryId, editDisabled, handleBeginEditMessage, canAnnotateChat, handleReplyToResponse, canForkTask, handleForkFromResponse]);
+    }, [items, review, agent, root, active, task.status, task.turnId, follow, revealChatTarget, unreadBoundaryId, editDisabled, handleBeginEditMessage, canAnnotateChat, handleReplyToResponse, canForkTask, handleForkFromResponse]);
     const showStopOnly = active && !awaitingManual && !hasSendableContent && !editingQueued && !sending;
     const showStopBesideSubmit = active && !awaitingManual && !showStopOnly && (pausing || (!hasComposerDraft && !editingQueued && !sending && Boolean(feedbackCount)));
     const submitIcon = editingQueued ? 'check' : dispatchMode === 'queue' ? 'listPlus' : dispatchMode === 'steer' ? 'cornerUpRight' : 'arrowUp';
@@ -1713,7 +1938,7 @@ export function createConversation(api: ConversationApi) {
         : (sendKey === 'mod-enter'
           ? (isMac ? t('Send (⌘Enter) · New line (Enter)') : t('Send (Ctrl+Enter) · New line (Enter)'))
           : t('Send (Enter) · New line (Shift+Enter)'));
-    const hint = task.status === 'deleting' ? t('This task is being deleted') : task.status === 'uncertain' ? t('Check task status before sending') : task.preparation ? t('Send more instructions once the task has started.') : sending ? t('Sending…')
+    const hint = task.status === 'deleting' ? t('This task is being deleted') : task.status === 'uncertain' ? t('Check task status before sending') : task.preparation ? t('Send more instructions once the task has started.') : sending ? t('Sending…') : failedUpload ? t('Retry or remove the failed attachment to send.')
       : awaitingManual ? (effectiveManualExecutor ? t('Sending asks {agent} to apply the edits in this task.', { agent: agentLabel(effectiveManualExecutor.agent) }) : manualExecutor === null ? t('Connect a local agent in Settings → Agents to apply replies.') : '')
       : emptyNotes ? canSend ? tn(emptyNotes, '{n} empty comment will stay in drafts', '{n} empty comments will stay in drafts') : t('Write a comment or message to send.') : '';
     const editingSkill: Skill | null = editingQueued?.skill
@@ -1727,7 +1952,8 @@ export function createConversation(api: ConversationApi) {
           aria-label={submitAriaLabel}
           title={submitTitle}
           data-dispatch-mode={editingQueued ? 'edit' : dispatchMode}
-          disabled={editingQueued ? (!canSend || savingQueuedEdit || blocked) : (!canSend || (!awaitingManual && (files.blocked || browserResources.blocked)) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation))}
+          aria-busy={Boolean(held)}
+          disabled={editingQueued ? (!canSend || savingQueuedEdit || blocked) : (!canSend || failedUpload || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation))}
           className="send-button"
           type="submit"
           onPointerDown={preventPointerFocus}
@@ -1736,7 +1962,7 @@ export function createConversation(api: ConversationApi) {
             void submit({ alternate: isAlternateDispatchModifier(event.nativeEvent, isMac) });
           }}
         >
-          <Icon name={submitIcon} size={editingQueued || isRunning ? 15 : 18}/>
+          {held ? <span className="spinner light"/> : <Icon name={submitIcon} size={editingQueued || isRunning ? 15 : 18}/>}
         </button>
         {showStopBesideSubmit && (
           <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
@@ -1747,7 +1973,9 @@ export function createConversation(api: ConversationApi) {
     return <ImageLightboxScopeProvider taskId={task.id}><section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
       <div ref={historyRef} className={hasMinimap ? 'conversation-history has-minimap' : 'conversation-history'}>
         {searchOpen && <ChatFind inputRef={searchInputRef} query={searchQuery} matches={{ current: searchTotal ? searchIndex + 1 : 0, total: searchTotal }} onQuery={setSearchQuery} onNext={previous => jumpToSearchMatch(searchIndex + (previous ? -1 : 1))} onClose={closeSearch}/>}
-        <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight); const nearEnd = distFromBottom < 140; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); setScrolledUpForCollapse(distFromBottom >= COLLAPSE_MIN_SCROLL_UP_PX); if (nearEnd) setManuallyExpanded(false); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
+        <div className="messages" ref={scroller} onPointerDown={() => follow.settled()}
+          onWheel={onWheel} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onKeyDown={onScrollKey} onScroll={onScrolled} onScrollEnd={() => follow.settled()}>
+          <div ref={threadRef} className="thread" onCopy={copyWithFormulas}>
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
         {relatedTasks.map(related => {
@@ -1760,7 +1988,6 @@ export function createConversation(api: ConversationApi) {
         })}
         {thread}
         {awaitingManual && <ManualTurnCard key={task.manualTurn!.runId} taskId={task.id} runId={task.manualTurn!.runId} api={api} refreshKey={manualRefreshKey} onExecutor={setManualExecutor}/>}
-        {requests.map(r => <RequestCard key={r.id} request={r} agent={activeAgent} answerDrafts={answerDrafts} onDone={refresh} onInteract={onInteract}/>)}
         {task.status === 'running' && <WorkingStatus agent={activeAgent} items={items} task={task} root={root}/>}
         {!awaitingManual && (
           <QueuedRunsControl
@@ -1785,7 +2012,13 @@ export function createConversation(api: ConversationApi) {
       </div></div>{hasMinimap && <TimelineMinimap items={minimapItems} scrollerRef={scroller} threadRef={threadRef} onJump={jumpToTurn}/>}{items.length > 0 && !searchOpen && <button type="button" className="icon-button chat-find-trigger" aria-label={t('Find in chat')} title={t('Find in chat')} onClick={openSearch}><Icon name="search" size={15}/></button>}{canAnnotateChat && <ChatSelectionAction selection={chatSelection} host={historyRef.current} scroller={scroller.current} onAnnotate={annotateSelection}/>}{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
       <div className="composer-wrap">
         {connection}
-        <div className="composer-shell">
+        <p className="sr-only" role="status">{announcement}</p>
+        {docked.request && <RequestCard key={docked.request.id} request={docked.request} agent={activeAgent} answerDrafts={answerDrafts} waiting={docked.waiting} composerFocused={composerFocused} isMac={isMac} primary={primary} panelRef={panelRef} composerRef={input}
+          respond={answer => api('/requests/' + docked.request!.id, answer)}
+          onDone={hadFocus => { refresh(); if (hadFocus && !touch()) viewOf(input.current).requestAnimationFrame(() => input.current?.focus({ preventScroll: true })); }} onInteract={onInteract}/>}
+        {docked.held && <ComposerNotice text={waitingText} action={t('Show')} onAction={docked.reveal}/>}
+        {held && <ComposerNotice ref={heldNoticeRef} busy text={t('Sending once the attachment is ready…')} action={t('Cancel')} onAction={() => composer.release()}/>}
+        <div className="composer-shell" onKeyDownCapture={noteKeystroke} onInputCapture={noteKeystroke}>
         {allowPowerComposer && stash.entries.length > 0 && (
           stashMenuOpen ? (
             <ComposerStashMenu
@@ -1809,7 +2042,7 @@ export function createConversation(api: ConversationApi) {
             />
           )
         )}
-        <Composer
+        <Composer projectId={task.projectId} taskId={task.worktree ? task.id : undefined}
           voiceOwner={task.id + ':' + (editingQueued?.id || '')}
           voiceDraft={editingQueued ? undefined : { task: { id: task.id, composer }, label: task.title || task.name, edit: apply => composer.edit(apply(composer.getSnapshot().text)) }}
           voiceNotes={reviewNotes.getSnapshot}

@@ -1,0 +1,59 @@
+{
+  "kind": null,
+  "page": 0,
+  "rect": [
+    0.1,
+    0.2,
+    0.9,
+    0.25
+  ],
+  "rects": [
+    [
+      0.1,
+      0.2,
+      0.9,
+      0.25
+    ],
+    [
+      0.1,
+      0.25,
+      0.4,
+      0.3
+    ]
+  ],
+  "quote": "Text",
+  "body": "Expand this.",
+  "commentId": "cmt_dddddddddddddddddddd",
+  "clientId": "a942ae81-4aba-4c3e-a1ce-697510c67e78",
+  "version": 1,
+  "createdAt": "2026-12-01T12:00:00.000Z",
+  "updatedAt": "2026-12-02T09:30:00.000Z",
+  "sentAt": "2026-12-02T09:31:00.000Z",
+  "pending": false,
+  "placements": [
+    {
+      "page": 1,
+      "rect": [
+        0.1,
+        0.6,
+        0.9,
+        0.65
+      ],
+      "rects": [
+        [
+          0.1,
+          0.6,
+          0.9,
+          0.65
+        ],
+        [
+          0.1,
+          0.65,
+          0.4,
+          0.7
+        ]
+      ],
+      "version": 2
+    }
+  ]
+}

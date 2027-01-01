@@ -38,9 +38,10 @@ const state = round => ({ task: 'task', title: 'Review the paper', state: 'revie
   closed: false, sourceEditing: true, decisions: { u1: round < 3 ? 'accepted' : 'pending', ...(retryDecisions ? { u2: 'pending' } : {}), ...decisions },
   comments: {}, csrf: 'test', undo: null, job: null,
   history: Array.from({ length: latest }, (_, i) => ({ number: i + 1, created: 1700000000 + i * 1000 })) });
+const initialState = { type: 'state', view: { kind: 'review', project: { id: 'project' }, task: { id: 'task', name: 'task' } } };
 await page.exposeFunction('hostRequest', message => {
   requests.push(message);
-  if (message.type === 'ready') return { state: { type: 'state', view: { kind: 'review', project: { id: 'project' }, task: { id: 'task', name: 'task' } } }, value: {} };
+  if (message.type === 'ready') return { state: initialState, value: {} };
   if (message.type === 'source') return { value: null };
   if (message.type !== 'api') throw new Error('Unexpected bridge request: ' + message.type);
   const url = new URL(message.route, 'http://test');
@@ -55,16 +56,31 @@ await page.exposeFunction('hostRequest', message => {
   if (match) return { value: detail(Number(match[1])) };
   throw new Error('Unexpected bridge route: ' + message.route);
 });
-await page.addInitScript(() => {
+await page.addInitScript(initialState => {
+  const send = data => window.dispatchEvent(new MessageEvent('message', { data }));
   window.acquireVsCodeApi = () => ({ postMessage: async message => {
+    if (message.type === 'ready' && location.search === '?state-at-mount') {
+      // Deliver the only host snapshot after the first render reads it, before effects subscribe.
+      const root = document.getElementById('root'), append = root.appendChild;
+      root.appendChild = child => {
+        delete root.appendChild;
+        const added = append.call(root, child);
+        send(initialState);
+        send({ id: message.id, value: initialState.view });
+        return added;
+      };
+      return;
+    }
     let response;
     try { response = await window.hostRequest(message); } catch (error) { response = { error: error.message }; }
-    if (response.state) window.dispatchEvent(new MessageEvent('message', { data: response.state }));
-    window.dispatchEvent(new MessageEvent('message', { data: { id: message.id, ...response } }));
+    if (response.state) send(response.state);
+    send({ id: message.id, ...response });
   } });
-});
+}, initialState);
 try {
   const url = `http://127.0.0.1:${app.server.address().port}/`;
+  await page.goto(url + '?state-at-mount');
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toBeVisible();
   await page.goto(url);
   await page.getByRole('button', { name: 'History', exact: true }).click();
   const history = page.getByRole('combobox', { name: 'Review history' });

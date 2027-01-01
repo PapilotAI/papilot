@@ -6,7 +6,7 @@ import { buildActivityReport } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import compress from '@fastify/compress';
 import { changeOrigins } from './change-origins.ts';
 import multipart from '@fastify/multipart';
@@ -40,7 +40,7 @@ import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, readFile, saveSource } from './manuscript-source.ts';
-import { sourceCompletions } from './manuscript-completions.ts';
+import { referenceFiles, sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
@@ -81,6 +81,10 @@ import { resolveHostChrome, type HostChromeConfig } from './host-chrome.ts';
 import type { ConnectService } from './connect/service.ts';
 import { isRemoteProxiedRequest, registerConnectRoutes } from './connect/routes.ts';
 import { isConnectTunnelRequest } from './security.ts';
+import { ShareService } from './shares/service.ts';
+import { registerShareRoutes, shareDevelopmentUrl } from './shares/routes.ts';
+import type { ShareClient } from './shares/client.ts';
+import { summarizeNotes } from '../notes.ts';
 
 const importsByWorkspace = new WeakMap<Workspace, PaperImports>();
 const overleafByWorkspace = new WeakMap<Workspace, OverleafService>();
@@ -116,14 +120,19 @@ async function settled(workspace: Workspace, taskId: string) {
 
 // Git writes to one repository run one at a time; each returns the new status.
 // Concurrent requests from browser tabs share the same queue.
-export function gitQueue() {
+export function gitQueue(onChange?: () => void) {
   const queue = new Map<string, Promise<unknown>>();
   const serialGit = function serialGit<T>(projectId: string, work: () => Promise<T>) {
     const run = (queue.get(projectId) || Promise.resolve()).catch(() => {}).then(work);
     queue.set(projectId, run);
-    return run.finally(() => { if (queue.get(projectId) === run) queue.delete(projectId); });
+    onChange?.();
+    return run.finally(() => {
+      if (queue.get(projectId) !== run) return;
+      queue.delete(projectId);
+      onChange?.();
+    });
   };
-  return Object.assign(serialGit, { get busy() { return queue.size > 0; }, busyFor: (projectId: string) => queue.has(projectId) });
+  return Object.assign(serialGit, { isBusy: () => queue.size > 0, busyFor: (projectId: string) => queue.has(projectId) });
 }
 
 // Quick notes as one person saved them: up to eight, each with a unique id.
@@ -248,9 +257,15 @@ export interface AppOptions {
   connect?: ConnectService;
   /** Base retry backoff for transient review warm-up failures (default 15 s). */
   warmRetryMs?: number;
+  /** Share links: the HTTP client and the development share server (tests). */
+  shares?: { client?: ShareClient; development?: string | null; pageSize?: number };
   /** Exposes wired server capabilities to the dedicated local CLI RPC server. */
   onCliReady?: (cli: { paperTools: PaperTools; library: LibraryAccess; syncDocument: (projectId: string) => void }) => void;
 }
+
+const shareServices = new WeakMap<object, ShareService>();
+/** The app's share service, for tests that drive it directly. */
+export const shareServiceOf = (app: object) => shareServices.get(app);
 
 // Serve the local workspace, including authenticated personal Tailscale access.
 export async function buildApp(options: AppOptions) {
@@ -431,6 +446,21 @@ export async function buildApp(options: AppOptions) {
     });
     await registerConnectRoutes(app, options.connect, options.csrf, () => listener.port);
   }
+  const shares = new ShareService({ store, manuscripts, ...(options.shares?.client ? { client: options.shares.client } : {}), ...(options.shares?.pageSize ? { pageSize: options.shares.pageSize } : {}), sending: id => workspace.annotationSending(id) });
+  shareServices.set(app, shares);
+  const shareLocal = (request: FastifyRequest) => !isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect?.tunnelHostname() ?? null) && isLocalRequest(request.headers, listener.port);
+  // This computer's own workspace manages share links, and pulls reviewer comments
+  // only for papers that have links: its manuscript says so, and nobody else's does.
+  const withShareSync = <T extends object>(request: FastifyRequest<{ Params: { id: string } }>, result: T) =>
+    shareLocal(request) ? { ...result, shareSync: { pullable: shares.pullable(request.params.id).length > 0 } } : result;
+  registerShareRoutes(app, {
+    service: shares, store, connect: options.connect, config: project(),
+    development: options.shares && 'development' in options.shares ? options.shares.development ?? null : shareDevelopmentUrl(),
+    isLocal: shareLocal,
+  });
+  // Uploads a crash interrupted finish once the server is up.
+  app.addHook('onReady', async () => { void shares.resume().catch(() => undefined); });
+  app.addHook('onClose', async () => { shares.stop(); });
   app.register(async uploads => {
     uploads.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
     uploads.post<{ Params: { id: string } }>('/api/projects/:id/attachments', project(), async (request, reply) => {
@@ -539,7 +569,7 @@ export async function buildApp(options: AppOptions) {
       version: options.version,
       ...(options.desktopInstance ? { desktopInstance: options.desktopInstance } : {}),
       ...(options.updateInstance ? { updateInstance: options.updateInstance } : {}),
-      ...(status ? { busy: { computing: status.computing || manuscripts.busyForUpdate || changes.busyForUpdate || serialGit.busy || updating, waitingForUser: status.waitingForUser } } : {}),
+      ...(status ? { busy: { computing: status.computing || manuscripts.busyForUpdate || changes.busyForUpdate || serialGit.isBusy() || updating, waitingForUser: status.waitingForUser } } : {}),
     };
   });
   const gitInstaller = options.gitInstaller ?? new ManagedGitInstaller(DATA);
@@ -1166,13 +1196,18 @@ export async function buildApp(options: AppOptions) {
     const updatedPath = store.findProject(id)?.path;
     if (previousPath && updatedPath && updatedPath !== previousPath) {
       forgetPaper(id, previousPath); documentSync.watch(store.project(id)); overleaf.moved(id);
+      // The paper's share links keep their PDFs in its build cache, which moved with it.
+      // The path is saved by now: a failure here leaves the links as they were.
+      await shares.moved(id, updatedPath).catch(() => undefined);
     }
     return result;
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/remove', request => {
     requireMultiPaper();
-    const id = request.params.id, previousPath = store.findProject(id)?.path;
+    const id = request.params.id, previousPath = store.findProject(id)?.path, shared = shares.rowsOf(id);
     const result = workspace.removeProject(id, () => paperIdle(id));
+    // The paper's share rows went with it; its links stop.
+    void shares.removed(shared).catch(() => undefined);
     forgetPaper(id, previousPath); overleaf.removed(id); return result;
   });
   // A skill's name: what the author typed after "/".
@@ -1540,7 +1575,7 @@ export async function buildApp(options: AppOptions) {
         const comment = chat
           ? (hasChatReplyContext ? optional(note.comment, 'Note') : string(note.comment, 'Note'))
           : (note.group || note.kind === 'delete' ? optional(note.comment, 'Note') : string(note.comment, 'Note'));
-        let noteId = note.id, groupInstruction: string | undefined;
+        let noteId = note.id, groupInstruction: string | undefined, reviewer: Pick<NoteSummary, 'reviewer' | 'where'> | undefined;
         if (note.returnedFrom) {
           const original = string(note.returnedFrom.original, 'Note ID', 100);
           if (!Number.isSafeInteger(note.returnedFrom.createdAt)) throw new Error('Select valid review notes.');
@@ -1548,6 +1583,10 @@ export async function buildApp(options: AppOptions) {
           const copy = store.findAnnotation(task.projectId, noteId);
           if (!copy) throw new Error('Select valid review notes.');
           groupInstruction = copy.groupInstruction;
+          // Who wrote a returned note comes from its stored copy, never the
+          // client: a reviewer's note stays theirs when it is sent again.
+          const own = summarizeNotes([copy])[0]!;
+          if (own.reviewer) reviewer = { reviewer: own.reviewer, where: own.where };
           returnedNotes.set(noteId, note.returnedFrom.createdAt);
         }
         const anchor = note.anchor;
@@ -1556,7 +1595,7 @@ export async function buildApp(options: AppOptions) {
           if (!source || !Array.isArray(source.lines) || source.lines.length !== 2 || !source.lines.every((line: unknown) => Number.isSafeInteger(line) && Number(line) >= 1) || source.lines[1] < source.lines[0]) throw new Error('Invalid note location.');
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), ...reviewer, quote, comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const enqueueOrigin = workspace.enqueueContext(task.id);
@@ -1768,7 +1807,7 @@ export async function buildApp(options: AppOptions) {
   // The manuscript preview compiles each paper's working tree and reports its Git status.
   app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => {
     warmProjectReviews(request.params.id);
-    return manuscript(request.params.id, false, await requestedDocument(request));
+    return withShareSync(request, await manuscript(request.params.id, false, await requestedDocument(request)));
   });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), async request => {
     const { id, path: root } = store.project(request.params.id);
@@ -2099,7 +2138,7 @@ export async function buildApp(options: AppOptions) {
     // network waits. Other remote operations can change HEAD or working files.
     return action === 'fetch' ? work() : serialGit(project.id, work);
   });
-  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => manuscript(request.params.id, true, await requestedDocument(request)));
+  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => withShareSync(request, await manuscript(request.params.id, true, await requestedDocument(request))));
   // The file browser: the repository's files, and the root document the
   // paper compiles, which can be any of its root documents.
   const listProjectFiles = async (id: string) => {
@@ -2244,12 +2283,21 @@ export async function buildApp(options: AppOptions) {
       return { ...saved, source: authored(project.id, saved.source), tree: await manuscripts.written(project.id, project.path), at };
     })));
   });
-  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string; taskId?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
+    if (q.taskId) {
+      const current = store.task(q.taskId);
+      if (current.projectId !== project.id || !current.worktree || current.review?.round) return { place: null };
+      return placeCompiledSource(manuscripts, manuscripts.compiled(project.id, String(q.key || '')), q.file, q.start, q.end, undefined, undefined, current.worktree);
+    }
     const build = manuscripts.compiled(project.id, String(q.key || ''));
     return placeCompiledSource(manuscripts, build, q.file, q.start, q.end, q.near, undefined, q.revision ? project.path : undefined, q.revision);
   });
-  app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
+  app.post<{ Params: { id: string }; Body: { files?: unknown } }>('/api/tasks/:id/reference-files', task, request => {
+    const { worktree } = store.task(request.params.id);
+    return worktree && Array.isArray(request.body?.files) ? referenceFiles(worktree, request.body.files) : [];
+  });
+  app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string; mentions?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);
     let root = current.path;
     let taskDoc: string | undefined;
@@ -2266,7 +2314,7 @@ export async function buildApp(options: AppOptions) {
     const requestedDoc = typeof request.query.document === 'string' && request.query.document.trim()
       ? request.query.document.trim()
       : (taskId ? taskDoc : await manuscripts.document(current.id, root));
-    return sourceCompletions(root, requestedDoc ? { document: requestedDoc } : undefined);
+    return sourceCompletions(root, { document: requestedDoc ?? undefined, mentions: request.query.mentions === '1' });
   });
   // Notes are not automatically included in prompts. Explicit annotation-management
   // requests can also use the task-scoped paper tools to access manuscript notes.
@@ -2939,7 +2987,7 @@ export async function buildApp(options: AppOptions) {
                 ...(item.group ? { group: item.group } : {}),
                 ...(item.kind ? { kind: item.kind } : {}),
                 ...(item.stamp ? { stamp: item.stamp } : {}),
-                ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+                ...(item.author ? { author: { id: 'pdf-import', name: item.author, kind: 'pdf-import' as const } } : {}),
                 pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
                 comment: item.comment,
                 quote,
