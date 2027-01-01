@@ -64,7 +64,7 @@ export async function checkPdfAnchors(page, { switchDocument, recompile }) {
   await page.evaluate(() => { Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true }); });
   // Save actual passages: a mostly blank fixture page has no source to bind
   // in its lower margin. Pick the heading and then its final prose line.
-  const readingTop = text => page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: text }).first().evaluate(element => {
+  const readingTop = text => page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: text, visible: true }).first().evaluate(element => {
     const reader = element.closest('.pdf-container');
     return Math.max(0, reader.scrollTop + element.getBoundingClientRect().top - reader.getBoundingClientRect().top - 32);
   });
@@ -435,6 +435,8 @@ export async function checkPdfAnchors(page, { switchDocument, recompile }) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('.manuscript-view-selector').getByRole('button', { name: 'PDF', exact: true }).click();
   await expect(slots).toBeHidden(); await expect(quickAdd).toBeVisible();
+  // The toolbar appears before the PDF has scaled down to the phone's width.
+  await expect.poll(() => box.evaluate(element => Math.abs(element.querySelector('.page').clientWidth - element.clientWidth))).toBeLessThan(2);
   await scroll(await readingTop('author'));
   await quickAdd.click(); await expect(menu).toBeVisible();
   assert.equal((await stored()).length, saved.length + 1);
