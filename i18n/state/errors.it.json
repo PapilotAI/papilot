@@ -324,6 +324,11 @@
     "textHash": "c9a7795f1c519649f6d564749ce67b4c62f0ae13d384375fd51fac3feb5e68de",
     "model": "gemini-4-argon-medium"
   },
+  "Choose one answer for this question.": {
+    "revision": "32c7c7c2cbdc6a86736660134e18850203984fa62c0cb92e62bf8de7bba88106",
+    "textHash": "2ff03f3134ab8971c3be64a7761d40eddc1387c7ff2846db86e3ba85966a32ca",
+    "model": "gemini-4-neon-medium"
+  },
   "Choose one folder, ZIP or paper link.": {
     "revision": "6cc3f19a7e3b18f58c8e71a449496553a2d360b6ff8432cf1a8e40b4341214e6",
     "textHash": "933eb92c2df7f6311e6e1cfa31b736262ae04163274894b3ef4e8a862f9759e1",
@@ -688,6 +693,11 @@
     "revision": "216bc86f4c2a2a3fce812ef2fc4e662750b2cab9e014fcbb6dfe250b3270038f",
     "textHash": "e3721cec9e3bb0821b5187f1e9718f3ad18ce9bba26ba108a249146de2883b9e",
     "model": "gemini-4-argon-medium"
+  },
+  "Error details are hidden to protect a private answer.": {
+    "revision": "501a8aad0a5a569c109b23205618c9006984d7f2189bea28cf2d96e31e88468b",
+    "textHash": "4e4e1569c5f60941f27318866b17eaced14ed173326b5de2c2ef8e10bb3b06e2",
+    "model": "gpt-6.3-astra"
   },
   "Evidence must name a source file inside this task.": {
     "revision": "ac0699caca9619c767dc2e1a3db6471cc2b5672b50d999213400bbd843f1634c",

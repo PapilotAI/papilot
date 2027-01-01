@@ -24,6 +24,7 @@ const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', n
 const git = { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null };
 const files = new Map(), items = new Map(), creates = [], messages = [];
 let failUpload = false, failCreate = false, failMessage = false;
+let finishUpload;
 await page.route('**/api/**', async route => {
   const request = route.request(), url = new URL(request.url()), json = data => route.fulfill({ json: data });
   if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
@@ -44,6 +45,7 @@ await page.route('**/api/**', async route => {
     const bytes = request.postDataBuffer(), name = decodeURIComponent(request.headers()['x-papilot-filename']);
     assert.equal(request.headers()['content-type'], 'application/octet-stream');
     const file = { id: randomUUID(), projectId: url.pathname.split('/')[3], name, size: bytes.length, mime: name.endsWith('.png') ? 'image/png' : name.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream' };
+    if (snapshot.tasks.length) await new Promise(resolve => { finishUpload = resolve; });
     files.set(file.id, { ...file, bytes }); return json(file);
   }
   if (url.pathname.includes('/attachments/')) {
@@ -123,7 +125,16 @@ try {
     const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array(bytes)], 'pasted.png', { type: 'image/png' }));
     element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }));
   }, [...png]);
-  await expect(page.getByRole('button', { name: 'Send instructions', exact: true })).toBeEnabled();
+  // Send is already enabled while the file is uploading. Reload only once
+  // the completed attachment belongs to the saved task draft.
+  const savedAttachment = async name => {
+    await expect.poll(() => Boolean(finishUpload)).toBe(true);
+    await expect(page.getByRole('button', { name: 'Send instructions', exact: true })).toBeEnabled();
+    finishUpload(); finishUpload = undefined;
+    await page.waitForFunction(({ key, name }) => JSON.parse(localStorage.getItem(key) || '[]').some(file => file.name === name),
+      { key: 'papilot:files:task:' + creates[1].id, name });
+  };
+  await savedAttachment('pasted.png');
   await page.reload();
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(1);
   failMessage = true;
@@ -137,6 +148,7 @@ try {
   await expect(page.locator('.message-attachments .attachment')).toHaveCount(4);
   await page.locator('#conversation-panel').getByLabel('Choose attachments').setInputFiles({ name: '另一张实验结果图.png', mimeType: 'image/png', buffer: png });
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(1);
+  await savedAttachment('另一张实验结果图.png');
   await page.evaluate(() => localStorage.setItem('papilot:language', 'zh-CN'));
   await page.reload();
   await expect(page.getByRole('button', { name: '添加文件或技能', exact: true })).toBeVisible();

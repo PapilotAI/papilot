@@ -960,13 +960,9 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .message.assistant .message-author{display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:11px;font-weight:500;color:var(--text-2)}
 .button-row{display:flex;justify-content:flex-end;gap:8px}
 .question{display:block;min-width:0;border:0;padding:0;font-size:13px;line-height:1.6;margin:12px 0}
-.question legend{padding:0;font-weight:500}
-.question input{width:100%;margin-top:8px;font-size:12px;background:var(--bg-muted);border:1px solid transparent;border-radius:var(--r);padding:5px 8px}
-.question input:focus{border-color:var(--accent);box-shadow:none;background:var(--bg)}
+.question-own{width:100%;margin-top:8px;font-size:12px;background:var(--bg-muted);border:1px solid transparent;border-radius:var(--r);padding:5px 8px}
+.question-own:focus{border-color:var(--accent);box-shadow:none;background:var(--bg)}
 .answer-options{display:flex;flex-direction:column;gap:6px;margin-top:8px}
-.answer-options button{text-align:left;font-size:12px;padding:7px 10px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg);transition:border-color .12s,background-color .12s}
-.answer-options button:hover:not(:disabled){border-color:var(--line-strong)}
-.answer-options button.selected{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent)}
 .answer-options small{display:block;font-size:12px;color:var(--text-2);margin-top:2px}
 
 /* Composer */
@@ -1809,9 +1805,9 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .markdown-code-actions{padding:2px 4px}
   .markdown-code-copy{min-inline-size:44px;min-block-size:36px;padding:0 10px;font-size:12px;opacity:1}
   .tool-item summary{min-height:38px}
-  .request-card button,.question input,.connection-banner>button,.agent-connection>button,.agent-connection-actions>.button,.jump-latest{min-height:44px}
+  .request-card .button,.question-own,.question-steps .icon-button,.connection-banner>button,.agent-connection>button,.agent-connection-actions>.button,.jump-latest{min-height:44px}
   :where(.delete-dialog,.modal) .button{min-height:44px;height:auto;border-radius:10px}
-  .question input,.manual-prompt-field,.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)){font-size:16px}
+  .question-own,.manual-prompt-field,.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)){font-size:16px}
   .modal-backdrop{top:var(--viewport-top,0px);bottom:auto;height:var(--viewport-height,100dvh);padding:0;align-items:flex-end}
   .modal-backdrop:has(.settings-dialog){padding:0}
   .modal{width:100%;max-height:min(92dvh,100%);border-inline:0;border-bottom:0;border-radius:18px 18px 0 0;padding:0 18px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -8px 32px rgb(0 0 0/.28)}
@@ -1865,7 +1861,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 @keyframes sidebar-undo-in{from{opacity:0;transform:translateY(4px)}}
 /* Touch screens have no hover, so pressed states confirm each tap. */
 @media(hover:none){
-  .task-row:active,.nav-link:active,.add-project:active,.project-switcher:active,.action-menu>button:active,.action-menu>a:active,.answer-options button:active,.icon-button:active,.view-selector>button:active,.tool-item summary:active{background:var(--bg-hover)}
+  .task-row:active,.nav-link:active,.add-project:active,.project-switcher:active,.action-menu>button:active,.action-menu>a:active,.answer-option:active,.icon-button:active,.view-selector>button:active,.tool-item summary:active{background:var(--bg-hover)}
   .button:active:not(:disabled){transform:scale(.98)}
 }
 @media(pointer:coarse){.markdown-code-copy{min-inline-size:44px;min-block-size:36px}.sidebar-undo-button{min-inline-size:44px;min-block-size:36px;padding:0 12px}.sidebar-undo-dismiss{min-inline-size:36px;min-block-size:36px}}

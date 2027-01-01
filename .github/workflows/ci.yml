@@ -521,6 +521,9 @@ jobs:
       - name: chat-search-annotations
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
         run: node --import tsx scripts/check-chat-search-annotations.mjs
+      - name: chat-ergonomics
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
+        run: node --import tsx scripts/check-chat-ergonomics.mjs
       - name: timeline-minimap
         if: ${{ !cancelled() }}
         run: node scripts/check-timeline-minimap.mjs

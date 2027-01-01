@@ -1,4 +1,5 @@
 import type { ChatPlace } from '../shared.ts';
+import { renderedRange, sourceBetween, textPieces, withWholeFormulas, type TextPiece } from './formula-text.ts';
 import { viewOf } from './owner-window.ts';
 
 export interface TextMatch {
@@ -160,6 +161,20 @@ export function resolveTextOffset(
   return start !== undefined && lastCharPos !== undefined ? { start, end: lastCharPos + 1 } : null;
 }
 
+/** `resolveTextOffset` for a message with formulas, whose quotes hold LaTeX
+ *  while offsets count rendered characters. Quotes saved before formulas were
+ *  quoted as LaTeX hold the rendered characters and still resolve. */
+export function resolveQuoteOffset(pieces: readonly TextPiece[], fullText: string, quote: string, startOffset?: number, endOffset?: number): TextMatch | null {
+  if (!pieces.some(piece => piece.formula)) return resolveTextOffset(fullText, quote, startOffset, endOffset);
+  const compact = (value: string) => value.replace(/\s+/g, ' ').trim();
+  if (startOffset !== undefined && endOffset !== undefined && startOffset >= 0 && endOffset > startOffset && endOffset <= fullText.length
+    && compact(quote) && compact(sourceBetween(pieces, startOffset, endOffset)) === compact(quote)) return { start: startOffset, end: endOffset };
+  const rendered = resolveTextOffset(fullText, quote, startOffset, endOffset);
+  if (rendered) return rendered;
+  const source = resolveTextOffset(pieces.map(piece => piece.source).join(''), quote);
+  return source && renderedRange(pieces, source.start, source.end);
+}
+
 const SKIP_SELECTOR = '.message-actions, .markdown-code-actions, .markdown-table-actions, .markdown-mermaid-canvas, .user-message-collapse-footer, .user-message-intent, .work-shimmer-overlay, .visit-watermark-divider, .katex-mathml, .working, .spinner, script, style, noscript, [hidden]';
 const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, summary, .message-body, .tool-item, .tool-group, .worker-message, .restart-link, .task-error, .conversation-error';
 
@@ -240,11 +255,13 @@ export function findThreadMatches(thread: HTMLElement, query: string): ChatSearc
  *  regions, and folded long user messages containing `range` so the matched
  *  text is visible and measurable before scrolling to it. */
 export function revealDetailsForRange(range: Range): boolean {
+  return revealFolds(range.startContainer);
+}
+
+/** The same for a whole message, such as one a link points to. */
+export function revealFolds(node: Node): boolean {
   let opened = false;
-  let current: Element | null =
-    range.startContainer.nodeType === Node.ELEMENT_NODE
-      ? (range.startContainer as Element)
-      : range.startContainer.parentElement;
+  let current = elementOf(node);
   while (current) {
     if (current.tagName === 'DETAILS' && !(current as HTMLDetailsElement).open) {
       (current as HTMLDetailsElement).open = true;
@@ -390,7 +407,7 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
   // Clamp selection range to `.message-body` when a drag touches the message edge.
   const bodyRange = doc.createRange();
   bodyRange.selectNodeContents(body);
-  const range = rawRange.cloneRange();
+  const range = withWholeFormulas(rawRange.cloneRange(), 'quote');
   if (range.compareBoundaryPoints(Range.START_TO_START, bodyRange) < 0) {
     range.setStart(bodyRange.startContainer, bodyRange.startOffset);
   }
@@ -437,12 +454,12 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
   if (startOffset === -1 || endOffset <= startOffset) return null;
   const leading = rawText.length - rawText.trimStart().length;
   const trailing = rawText.length - rawText.trimEnd().length;
-  const quote = rawText.trim();
-  if (!quote) return null;
-
   const trimmedStart = startOffset + leading;
   const trimmedEnd = endOffset - trailing;
   if (trimmedEnd <= trimmedStart) return null;
+  // Offsets count rendered characters, which the highlight needs; the quote is
+  // for the agent, so its formulas are LaTeX.
+  const quote = sourceBetween(textPieces(nodes), trimmedStart, trimmedEnd);
 
   const itemId = startArticle.dataset.itemId || '';
   const speaker = startArticle.dataset.speaker || 'Assistant';
@@ -475,7 +492,7 @@ export function resolveChatAnnotationRange(
   const nodes = collectMessageTextNodes(body);
   if (!nodes.length) return { range: null, article };
   const fullText = nodes.map(node => node.data).join('');
-  const match = resolveTextOffset(fullText, target.quote, target.chat?.startOffset, target.chat?.endOffset);
+  const match = resolveQuoteOffset(textPieces(nodes), fullText, target.quote, target.chat?.startOffset, target.chat?.endOffset);
   if (!match) return { range: null, article };
   const [seg] = mapMatchesToSegments(
     nodes.map(node => ({ length: node.data.length })),
