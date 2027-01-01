@@ -25,7 +25,7 @@ export class AttachmentDraft {
   private error = '';
   private requests = new Map<string, AbortController>();
   private listeners = new Set<() => void>();
-  private snapshot = { entries: this.entries, files: [] as Attachment[], blocked: false, error: '' };
+  private snapshot = { entries: this.entries, files: [] as Attachment[], uploading: false, failed: false, blocked: false, error: '' };
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.snapshot;
   constructor(private key: string, private storage: Storage) {
@@ -38,7 +38,9 @@ export class AttachmentDraft {
   }
   private changed() {
     const files = this.entries.flatMap(entry => entry.attachment ? [entry.attachment] : []);
-    this.snapshot = { entries: this.entries, files, blocked: this.entries.some(entry => entry.uploading || Boolean(entry.error)), error: this.error };
+    // An upload only has to finish; a failed one needs the author.
+    const uploading = this.entries.some(entry => entry.uploading), failed = this.entries.some(entry => !entry.uploading && Boolean(entry.error));
+    this.snapshot = { entries: this.entries, files, uploading, failed, blocked: uploading || failed, error: this.error };
     if (files.length) this.storage.setItem(this.key, JSON.stringify(files)); else this.storage.removeItem(this.key);
     for (const listener of this.listeners) listener();
   }

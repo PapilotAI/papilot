@@ -1,7 +1,9 @@
 import { isNode } from './owner-window.ts';
 
 const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor';
-const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
+export const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
+// Passive hints in the top layer leave input with the underlying panel.
+export const POPOVER_OVERLAY_SELECTOR = '[popover]:popover-open:not(.rail-tip):not([role="tooltip"])';
 
 const trackedDocuments = new WeakSet<Document>();
 const lastRegionByDoc = new WeakMap<Document, Element>();
@@ -29,11 +31,14 @@ function topmostOpenDialog(doc: Document): HTMLDialogElement | null {
   return dialogs.length ? dialogs[dialogs.length - 1] : null;
 }
 
-function isRegionUsable(region: Element | null, doc: Document): region is HTMLElement {
+/** Whether the author can see and use `region`: shown, not inert, and not behind a dialog. */
+export function isRegionUsable(region: Element | null, doc: Document): region is HTMLElement {
   if (!region || !region.isConnected || region.ownerDocument !== doc) return false;
   if (region.closest('[hidden], [inert]')) return false;
   const html = region as HTMLElement;
   if (html.clientHeight <= 0 && html.getBoundingClientRect().height <= 0) return false;
+  const style = doc.defaultView?.getComputedStyle?.(html);
+  if (style && (style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none')) return false;
   const openDialog = topmostOpenDialog(doc);
   if (openDialog && !openDialog.contains(region)) return false;
   return true;

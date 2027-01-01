@@ -7,7 +7,7 @@ Keep LaTeX papers and project code in the same editor. Papilot discovers papers 
 - Compile several papers in the same repository without changing Papilot's default document.
 - Read compilation diagnostics in Problems and the TeX log in Papilot's Output channel. Recoverable errors can accompany a PDF.
 - Add PDF notes, include them in tasks, and review the resulting changes with Papilot's existing viewer.
-- Open chat attachments and page thumbnails in VS Code editor tabs.
+- Open chat attachments and page thumbnails in VS Code editor tabs. If you press **Enter** during an upload and switch tasks, the message waits for both the upload to finish and the task to be selected again. Edit the draft or choose **Cancel** before the upload finishes to stop the send.
 - Browse earlier review rounds and return to the current changes in the same tab. Source navigation opens the task's current worktree.
 - Apply a reviewed task to the working tree, then stage and commit in VS Code's Source Control. Save edits in both the manuscript and the task worktree before applying.
 - In chat, when the manuscript has newer edits, pull them into the task worktree with **Sync** (and optionally select **Notify agent** beside the synced context chip), or **Dismiss** the banner until newer edits arrive.

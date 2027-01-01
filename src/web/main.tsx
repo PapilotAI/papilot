@@ -1,4 +1,6 @@
 import { createConversation, agentName, workingAgentName, ACTIVE, preparingLabel, touch } from './conversation.tsx';
+import { copyWithFormulas } from './formula-text.ts';
+import type { AnswerDraft } from './question-draft.ts';
 import { parseMessageLinkHash } from './message-actions.ts';
 import { clearTaskStashStorage } from './composer-stash.ts';
 import { clearTaskPastedStorage } from './composer-pasted.ts';
@@ -473,7 +475,7 @@ function GitWorkspace({ projectId, revision: paperRevision, navigation, git, onS
     <div className="git-panel-content">
       {merging && <div className={'git-merge' + (merging.conflicts.length ? '' : ' resolved')} role="group" aria-label={t('Merge in progress')}>
         <p><strong>{merging.conflicts.length ? tn(merging.conflicts.length, 'Merging: {n} file has conflicts', 'Merging: {n} files have conflicts') : t('Merging: no conflicts left')}</strong><span>{merging.message}</span></p>
-        {resolution?.summary && <div className="git-merge-summary markdown" aria-label={t('{agent} on the merge', { agent: agentLabel(resolution.agent) })}><Markdown text={resolution.summary}/></div>}
+        {resolution?.summary && <div className="git-merge-summary markdown" onCopy={copyWithFormulas} aria-label={t('{agent} on the merge', { agent: agentLabel(resolution.agent) })}><Markdown text={resolution.summary}/></div>}
         <div className="button-row">
           <button type="button" className="button secondary compact" disabled={Boolean(busy)} onClick={abort}>{busy === 'abort' ? t('Aborting…') : t('Abort merge')}</button>
           {onChangeResolver && (merging.conflicts.length > 0 || resolution?.busy) && <button type="button" className="button secondary compact" onClick={onChangeResolver}>{t('Change conflict agent')}</button>}
@@ -1169,7 +1171,7 @@ function App() {
   // A tag (or untagged JSON); empty while the app shows a locally changed snapshot.
   const snapshotText = useRef('');
   const composers = useRef(new Map<string, ComposerDraft>());
-  const answerDrafts = useRef(new Map<string, Record<string, string>>());
+  const answerDrafts = useRef(new Map<string, AnswerDraft>());
   const [snapshotRequest] = useState(() => new ReadRequest<{ value: (Snapshot & { csrf: string }) | null; tag: string }>());
   const [timelineRequest] = useState(() => new ReadRequest<{ items: TimelineItem[]; revision?: string; partial?: boolean }>());
   const [online, setOnline] = useState(true), [error, setError] = useState('');

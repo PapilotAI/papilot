@@ -33,7 +33,7 @@ import { PdfCropDialog } from './pdf-crop-dialog.tsx';
 import { PdfSelectionActions } from './pdf-selection-actions.tsx';
 import { PdfPeek } from './pdf-peek.tsx';
 import { resolvePdfDestination } from './pdf-destination.ts';
-import { isFindShortcut, pdfOwnsFind, trackFindScope } from './find-scope.ts';
+import { isFindShortcut, pdfOwnsFind, POPOVER_OVERLAY_SELECTOR, trackFindScope } from './find-scope.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const cMapFiles = import.meta.glob<string>('../../node_modules/pdfjs-dist/cmaps/*.bcmap', { eager: true, import: 'default', query: '?url&no-inline' });
@@ -98,7 +98,6 @@ function dialogOwnsKeys(root: HTMLElement | null) {
 }
 
 const BLOCKING_OVERLAY_SELECTOR = '[aria-modal="true"], .stamp-wheel-overlay, .pdf-anchors-menu[data-open]';
-const POPOVER_OVERLAY_SELECTOR = '[popover]:popover-open:not(.rail-tip):not([role="tooltip"])';
 
 // Pointer navigation (mouse side buttons / desktop app-command) follows the
 // hovered reader, including an unfocused sibling pane inside a comparison

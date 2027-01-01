@@ -305,7 +305,7 @@ export function taskFinished(task: Task) {
 // or the published round. Older runs omit it. model is the one the turn started
 // with; usage records keep it when the task's model changes during the turn.
 // startedAt: when Papilot sent the run to its agent; a run cancelled while queued has none.
-export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; deliveredSyncId?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
+export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; privateInputAttempt?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; deliveredSyncId?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
 /** One part of what fills the context window; ids are named in the web app. */
 export interface ContextPart { id: string; tokens: number }
 /** breakdown: the parts, when the agent can tell them apart, adding up to the window. */
@@ -403,7 +403,7 @@ export interface CollaborationRaceResultMeta {
 }
 export type UserMessageIntent = 'steer' | 'promoted_queued_to_steer';
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
-export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; manuscriptSync?: ManuscriptSyncMeta }
+export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; answered?: AnsweredQuestion[]; manuscriptSync?: ManuscriptSyncMeta }
 // Who wrote a message or note. Notes the local owner writes carry no author;
 // a reviewer's note from a share link is a 'guest', a note read from a PDF's
 // annotations is a 'pdf-import' (older imports have only the id 'pdf-import').
@@ -441,6 +441,33 @@ export function normalizeAnnotationShare(value: unknown): AnnotationShare | unde
 export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
 export interface Skill { output?: 'annotations'; id: string; name: string; description: string; hint: string; icon?: SkillIcon; source: 'builtin' | 'user' | 'paper' }
+// A question an agent asks mid-turn. Agents without an "Other" choice send
+// isOther: false; multiSelect lets several options answer one question.
+export interface AgentQuestionOption { label: string; description?: string }
+export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; literalOptions?: boolean; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
+export const isSecretQuestion = (question: Pick<AgentQuestion, 'isSecret' | 'secret'>) => Boolean(question?.isSecret || question?.secret);
+// The answer protocol sends trimmed labels, without descriptions or IDs.
+// Keep the first occurrence in display order for each possible answer.
+export function questionOptions(question: AgentQuestion) {
+  const options = new Map<string, AgentQuestionOption>();
+  for (const option of question.options ?? []) {
+    const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    if (label && !options.has(label)) options.set(label, { ...option, label });
+  }
+  return [...options.values()];
+}
+// Drafts and replies use object keys, so IDs must be distinct strings.
+export function hasUniqueQuestionIds(questions: readonly AgentQuestion[]): boolean {
+  if (!Array.isArray(questions)) return false;
+  const seen = new Set<string>();
+  for (const question of questions) {
+    if (typeof question?.id !== 'string' || seen.has(question.id)) return false;
+    seen.add(question.id);
+  }
+  return true;
+}
+/** What the author answered, kept in the timeline. A secret answer is recorded as given, never as written. */
+export interface AnsweredQuestion { question: string; header?: string; answers: string[]; secret?: true; literalOptions?: boolean }
 export interface PendingRequest { id: string; taskId: string; method: string; params: Record<string, any>; createdAt: number }
 export type AgentId = 'papilot' | 'pi' | 'codex' | 'claude' | 'antigravity' | 'kimi' | 'cursor' | 'copilot' | 'grok' | 'opencode' | 'qwen' | 'glm' | 'zcode' | 'deepseek' | 'qoder' | 'codebuddy' | 'workbuddy' | 'omp' | 'collaboration' | 'chatgpt';
 // Every agent Papilot can drive, in menu order. Only the ones found on the host are offered.

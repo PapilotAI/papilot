@@ -333,7 +333,13 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.deepEqual(requests, manualActions.map(action => action.route));
     assert.match((await send({ ...manualActions[0], body: {} })).error, /not available in this view/);
     assert.match((await send({ ...manualActions[0], route: '/api/tasks/local-task/manual-prompt' })).error, /not available in this view/);
-    await commands.get('papilot.openTask')!(local);
+    const switching = commands.get('papilot.openTask')!(local);
+    await Promise.resolve(); // Run the registered command up to its first await (the project read).
+    assert.match(apiCalls.at(-1)!, /manuscript\?/);
+    const stale = await send({ type: 'api', route: '/api/tasks/task/messages', body: { text: 'Held message' } });
+    assert.equal(stale.code, 'inactiveTask');
+    assert.ok(stale.error);
+    await switching;
     assert.match((await send(manualActions[0])).error, /not available in this view/);
     assert.match((await send({ ...manualActions[0], route: '/api/tasks/local-task/manual-prompt' })).error, /not available in this view/);
     assert.equal(requests.length, manualActions.length);
