@@ -39,6 +39,7 @@ export const RelayDeploymentConfig = Effect.gen(function* () {
   return {
     stage,
     relayPublicDomain,
+    shareDomain: relayPublicDomainForStage(stage, relayApiZoneName).replace(/^relay/, "share"),
     relayPublicOrigin: `https://${relayPublicDomain}`,
     relayApiZoneName,
     managedEndpointZoneName,

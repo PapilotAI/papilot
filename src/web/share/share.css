@@ -1,0 +1,1119 @@
+/* Reviewer viewer layout, state screens, dialogs, and comments panel.
+   Inherits T3 Cobalt tokens from src/web/theme.css and PDF reader rules from src/web/style.css. */
+
+/* Prevent white flash on dark OS before JS hydrates (strict CSP forbids inline scripts). */
+:root {
+  color-scheme: light dark;
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #000000;
+    --sidebar: #000000;
+    --canvas: #0a0a0a;
+    --raised: #111111;
+    --line: rgb(255 255 255 / 8%);
+    --line-strong: rgb(255 255 255 / 12%);
+    --text: #f5f5f5;
+    --text-2: #a3a3a3;
+    --text-3: #8f8f8f;
+    --accent: #346bf1;
+    --primary: #346bf1;
+    --primary-hover: #3061d9;
+    --primary-fg: #ffffff;
+    --pdf-filter: invert(.92) hue-rotate(180deg);
+    --pdf-page: #141414;
+    --pdf-mark-blend: screen;
+    color-scheme: dark;
+  }
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.share-app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--sans);
+}
+
+/* The PDF's toolbar is the page's only bar: the paper's title leads it and the page's controls end it. It stays one
+   line. A long title gives way; the controls do not. */
+.share-app .share-pdf-pane .pdf-toolbar:has(> .share-heading) {
+  flex-wrap: nowrap;
+  padding-inline: max(14px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+}
+
+.share-app .share-pdf-pane .pdf-toolbar:has(> .share-heading) > :not(.share-heading, .pdf-toolbar-spacer) {
+  flex-shrink: 0;
+}
+
+.share-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.share-heading > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-heading h1 {
+  margin: 0;
+  color: var(--text);
+  font: 600 13px/1.4 var(--sans);
+}
+
+.share-heading span {
+  flex-shrink: 4;
+  color: var(--text-3);
+  font: 12px/1.4 var(--sans);
+}
+
+@media (max-width: 680px) {
+  .share-heading {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .share-heading span {
+    font-size: 11px;
+  }
+}
+
+/* Which version of the paper is on screen, beside its title. The toolbar has room for the number; the select, which
+   lies over it and is not seen, lists every version with its date. */
+.share-version {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: var(--control-height);
+  margin-inline-start: 6px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--text-2);
+  font: 500 12px/1 var(--sans);
+  white-space: nowrap;
+}
+
+.share-version:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.share-version:has(> select:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.share-version > svg {
+  color: var(--text-3);
+}
+
+.share-version-short {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  .share-version {
+    margin-inline-start: 2px;
+    padding-inline: 8px 5px;
+  }
+
+  .share-version-name {
+    display: none;
+  }
+
+  .share-version-short {
+    display: inline;
+  }
+}
+
+.share-version > .spinner {
+  width: 10px;
+  height: 10px;
+  margin-inline: 1px;
+  border-width: 1.5px;
+}
+
+.share-version > select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+  /* 16px: iOS Safari zooms into a control whose text is smaller when it takes the focus. */
+  font: 16px var(--sans);
+}
+
+/* Notices over the page: something failed, or something is not saved yet. */
+.share-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.share-banner > svg {
+  flex: none;
+  color: var(--amber-text);
+}
+
+.share-banner > span:first-of-type {
+  flex: 1 1 auto;
+}
+
+.share-banner [aria-disabled="true"] {
+  opacity: .5;
+  cursor: default;
+}
+
+/* News, not a warning: the author shared a newer version. */
+.share-banner.share-version-notice {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  border-bottom-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+/* The mark and the close button keep to the first line when the button wraps under the text. */
+.share-version-notice > svg {
+  margin-top: 7px;
+}
+
+.share-banner-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.share-version-notice > svg {
+  color: var(--accent);
+}
+
+:root[data-theme="dark"] .share-version-notice > svg {
+  color: var(--accent-hover);
+}
+
+/* Main workspace */
+.share-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.share-pdf-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+/* The comments panel is the workspace's notes panel (.pdf-reading-notes): docked beside the paper on wide screens,
+   and in a dialog over it on narrow ones. */
+.share-sidebar.pdf-reading-notes {
+  position: static;
+  width: 336px;
+  flex-shrink: 0;
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bg);
+  box-shadow: none;
+}
+
+.share-sidebar .pdf-reading-notes-head {
+  min-height: var(--toolbar-height);
+}
+
+.pdf-reading-notes-head > h2 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-reading-notes-head > h2:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.pdf-reading-notes-head .pdf-reading-notes-actions {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.share-name-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 180px;
+  height: var(--control-height);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--text-2);
+  font: 12px/1 var(--sans);
+  cursor: pointer;
+}
+
+.share-name-chip > span:last-child {
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-name-chip:hover {
+  background: var(--bg-muted);
+  color: var(--text);
+}
+
+.share-name-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Each comment is a card of its own, as a task's notes are in the workspace: a hairline around a raised surface, and
+   tools that stay quiet until the card is pointed at. The open comment's card carries the accent. */
+.share-app .pdf-reading-notes .notes-panel {
+  padding: 10px 10px 12px;
+}
+
+.share-app .pdf-reading-notes .note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+.share-app .pdf-reading-notes .note-list > li {
+  margin: 0;
+}
+
+.share-app .note-list > li > .pdf-note-inline {
+  --note-tool: 26px;
+  row-gap: 3px;
+  padding: 9px 8px 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  transition: border-color .14s ease-out, background-color .14s ease-out, box-shadow .14s ease-out;
+}
+
+:root[data-theme="dark"] .share-app .note-list > li > .pdf-note-inline {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+}
+
+.share-app .note-list > li > .pdf-note-inline:hover {
+  border-color: var(--line-strong);
+  background: var(--raised);
+}
+
+/* Comments that have no place on the version on screen, under a heading of their own. */
+.share-other-versions {
+  margin-top: 16px;
+}
+
+.share-other-versions:first-child {
+  margin-top: 0;
+}
+
+.share-other-versions > h3 {
+  margin: 0 2px 8px;
+  color: var(--text-2);
+  font: 500 11px/1.5 var(--sans);
+}
+
+/* The comment open on the page, and the one being rewritten. */
+.share-app .note-list > li.active > .pdf-note-inline,
+.share-app .note-list > li > .pdf-note-inline:has(.pdf-note-input) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+:root[data-theme="dark"] .share-app .note-list > li.active > .pdf-note-inline,
+:root[data-theme="dark"] .share-app .note-list > li > .pdf-note-inline:has(.pdf-note-input) {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%), 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.share-app .note-list > li.active > .pdf-note-inline {
+  background: color-mix(in srgb, var(--accent) 4%, var(--raised));
+}
+
+.share-app .note-list > li.active .note-number {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.share-app .pdf-note-inline .note-quote {
+  margin-top: 4px;
+}
+
+.share-app .pdf-note-inline .pdf-note-content {
+  margin-top: 3px;
+}
+
+@media (pointer: fine) {
+  .share-app .pdf-note-inline .pdf-suggestion-body p,
+  .share-app .pdf-note-inline .pdf-note-input {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+}
+
+/* A card's tools are quieter at rest, as in the workspace's notes panel, and never hidden. */
+@media (hover: hover) and (pointer: fine) {
+  .share-app .pdf-note-inline .pdf-note-tools .icon-button {
+    opacity: .68;
+    transition: opacity .14s ease-out, color .14s ease-out, background-color .14s ease-out;
+  }
+
+  .share-app .pdf-note-inline:is(:hover, :focus-within) .pdf-note-tools .icon-button {
+    opacity: 1;
+  }
+}
+
+/* Clicking a quote shows it on the page, like the number beside it. */
+.pdf-reading-notes .note-quote {
+  cursor: pointer;
+}
+
+/* The note open on the paper: its text with its two tools beside it, not on a row of their own under it. */
+.share-app .pdf-personal-note:not(.pdf-note-inline, .pdf-note-compose) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  /* The text's row takes the height the card has left, so a long note scrolls in it instead of running past the card. */
+  grid-template-rows: minmax(0, 1fr);
+  gap: 6px 4px;
+  padding: 8px 6px 8px 12px;
+}
+
+.share-app .pdf-personal-note:not(.pdf-note-inline, .pdf-note-compose) > * {
+  grid-column: 1 / -1;
+}
+
+.share-app .pdf-personal-note:not(.pdf-note-inline, .pdf-note-compose) > .pdf-note-content {
+  grid-column: 1;
+  padding-block: 3px;
+}
+
+.share-app .pdf-personal-note:not(.pdf-note-inline, .pdf-note-compose) > .pdf-note-tools {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  gap: 0;
+}
+
+.share-comments-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: 56px 20px 24px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.share-comments-empty > p {
+  margin: 0;
+}
+
+.share-comments-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-pill);
+  background: var(--bg-muted);
+  color: var(--text-3);
+}
+
+.share-comments-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--r-lg);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+}
+
+.share-comments-error p {
+  margin: 0;
+}
+
+/* The panel's foot while the author does not have everything: what a send would deliver and until when the link takes
+   one, beside the button that sends. */
+.pdf-reading-notes-foot.share-send {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-send > div {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.share-send p {
+  margin: 0;
+  /* A line that wraps splits evenly: the time of day does not end up alone under the date. */
+  text-wrap: balance;
+}
+
+.share-send-count {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.share-send-error {
+  margin-top: 2px;
+  color: var(--red);
+}
+
+.share-send > .button {
+  flex: none;
+  min-width: 68px;
+  height: 30px;
+  padding-inline: 14px;
+}
+
+.share-send > .button[aria-disabled="true"] {
+  opacity: .6;
+  cursor: default;
+}
+
+/* The foot once everything is sent: that it was, and, said once, what an account would change. The brand line is
+   there otherwise. */
+.pdf-reading-notes-foot.share-foot-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 6px 8px 14px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-sent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding-block: 3px;
+  color: var(--text);
+}
+
+.share-sent > svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.share-sent:focus {
+  outline: none;
+}
+
+.share-sent:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.share-sign-in-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.share-sign-in-hint > span {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-inline-end: 4px;
+}
+
+.share-sign-in-hint > button {
+  flex: none;
+}
+
+.share-sign-in-hint > .icon-button {
+  color: var(--text-3);
+}
+
+/* A deletion can be taken back from a card docked at the panel's foot. */
+.pdf-reading-notes .note-dismissed {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 10px 10px;
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.pdf-reading-notes .note-dismissed button {
+  margin: 0;
+  padding: 3px 8px;
+  border-radius: var(--r);
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+:root[data-theme="dark"] .pdf-reading-notes .note-dismissed button {
+  color: var(--accent-hover);
+}
+
+.pdf-reading-notes .note-dismissed button:hover:not([aria-disabled="true"]) {
+  background: var(--accent-soft);
+}
+
+.pdf-reading-notes .note-dismissed button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.note-dismissed button[aria-disabled="true"] {
+  opacity: .45;
+  cursor: default;
+}
+
+/* In a card's title row: the request in flight for the comment, or what the author does not have of it. */
+.share-comment-status {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+/* Marked with a dot, in words that stay quiet: while a reviewer works, most cards say it. */
+.share-comment-unsent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+}
+
+.share-comment-unsent::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.pdf-reading-notes .inline-error {
+  margin: 4px 0 0;
+}
+
+.pdf-note-discard {
+  justify-self: start;
+  color: var(--text-2);
+  font-size: 12px;
+  text-decoration: underline;
+}
+
+.pdf-note-discard:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.pdf-note-discard:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.pdf-reading-notes-foot:has(> .share-brand-link) {
+  display: flex;
+  justify-content: center;
+  padding-block: 10px;
+}
+
+.share-brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.share-brand-link:hover {
+  color: var(--text-2);
+}
+
+/* In the toolbar the mark stands alone; its text stays its name. */
+.pdf-toolbar .share-brand-link {
+  position: relative;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+}
+
+.pdf-toolbar .share-brand-link > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.share-brand-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Native modal <dialog> scroll containment (MWG prevent-page-scroll-under-modal-dialog) */
+.share-dialog:modal,
+.share-comments-drawer:modal {
+  overscroll-behavior: contain;
+}
+
+.share-dialog::backdrop,
+.share-comments-drawer::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--scrim);
+}
+
+/* Who is commenting: a name, and an account where the service has accounts. */
+.share-dialog {
+  width: min(380px, calc(100dvw - 24px));
+  max-width: none;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  border-radius: var(--r-2xl);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / .45);
+}
+
+:root[data-theme="dark"] .share-dialog {
+  border-color: rgb(255 255 255 / .08);
+  box-shadow: inset 0 1px rgb(255 255 255 / .04), 0 24px 72px -20px rgb(0 0 0 / .9);
+}
+
+.share-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* It grows into place only for a reader who has not asked for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .share-dialog[open] {
+    animation: dialog-in .18s var(--ease);
+  }
+}
+
+.share-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 12px 0 20px;
+}
+
+.share-dialog-head h2 {
+  margin: 0;
+  font: 600 var(--text-md)/1.35 var(--sans);
+  letter-spacing: -.015em;
+}
+
+.share-dialog-head .icon-button {
+  color: var(--text-3);
+}
+
+/* One or two groups, the name and the account, with a hairline between them. */
+.share-dialog-body {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 20px 20px;
+}
+
+.share-dialog-body > .share-field + .share-field {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.share-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.share-field label,
+.share-field-label,
+.share-paste-form label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* A group's field or text beside its one action, */
+.share-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.share-field-row > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* or over it, where the action is the way on and has the group's width. */
+.share-field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.share-dialog .button {
+  flex: none;
+  height: 36px;
+  padding-inline: 14px;
+  font-size: 13px;
+}
+
+/* Who is signed in. */
+.share-field-row > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.share-dialog [aria-disabled="true"] {
+  opacity: .5;
+  cursor: default;
+}
+
+.share-field-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+/* Opening the group, right under the dialog's title, the hint is what the dialog says before it asks. */
+.share-field > .share-field-hint:first-child {
+  margin-top: -4px;
+  margin-bottom: 4px;
+}
+
+.share-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--field-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: max(13px, 1em);
+}
+
+.share-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.share-input[aria-invalid="true"],
+.share-input:user-invalid {
+  border-color: var(--danger);
+}
+
+.share-field-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+}
+
+/* On narrow screens the panel is a dialog: a card at the paper's edge, and a sheet at the foot of a phone's screen,
+   placed and animated as the workspace's panel is. */
+.share-comments-drawer.pdf-reading-notes {
+  position: fixed;
+  inset: 8px 8px 8px auto;
+  height: auto;
+  max-width: none;
+  margin: 0;
+  color: var(--text);
+  animation: fade-in .18s;
+}
+
+.share-comments-drawer:not([open]) {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  .share-comments-drawer.pdf-reading-notes {
+    inset: auto 0 0;
+    min-height: 40dvh;
+    max-height: 76dvh;
+    animation: sheet-in .18s var(--ease);
+  }
+}
+
+/* Full-page state screens */
+.share-state-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--sans);
+}
+
+.share-state-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+}
+
+.share-state-brand {
+  display: inline-flex;
+  align-items: center;
+}
+
+.share-state-main {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+}
+
+.share-state-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-2);
+}
+
+.share-state-loading p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.share-state-card {
+  width: min(420px, 100%);
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2xl);
+  background: var(--raised);
+  box-shadow: var(--shadow-sm);
+}
+
+.share-state-card .button {
+  height: 36px;
+  padding-inline: 14px;
+  font-size: 13px;
+}
+
+.share-state-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg-muted);
+  color: var(--text-2);
+}
+
+.share-state-card h1 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.share-state-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.share-state-copy {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+.share-state-actions {
+  margin-top: 18px;
+  display: flex;
+  gap: 8px;
+}
+
+/* Text the reviewer could not save before the link stopped working, and comments they had saved and not sent. */
+.share-state-unsaved,
+.share-state-unsent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+:is(.share-state-unsaved, .share-state-unsent) p {
+  margin: 0;
+}
+
+:is(.share-state-unsaved, .share-state-unsent) textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.share-state-card h1:focus {
+  outline: none;
+}
+
+.share-paste-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.share-paste-submit {
+  margin-top: 4px;
+  align-self: flex-start;
+}
+
+.share-state-footer {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+/* Mobile & touch sizing (prevent iOS Safari focus zoom and meet touch target minimums) */
+@media (pointer: coarse) {
+  /* 16px, not 1rem: the root is smaller, and iOS Safari zooms into a field under 16px. */
+  .share-input {
+    font-size: max(16px, 1em);
+    min-height: 44px;
+  }
+
+  .share-dialog .button,
+  .share-state-card .button {
+    height: 44px;
+  }
+
+  .share-state-topbar .icon-button,
+  .share-banner .icon-button,
+  .share-dialog-head .icon-button,
+  .share-sign-in-hint .icon-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .share-name-chip,
+  .share-version,
+  .pdf-reading-notes-head .button,
+  .share-comments-error .button,
+  .share-banner .button,
+  .share-sign-in-hint .button,
+  .pdf-note-discard,
+  .note-dismissed button {
+    min-height: 36px;
+  }
+
+  .share-send > .button {
+    height: 40px;
+  }
+
+  .share-banner-body {
+    min-height: 36px;
+  }
+
+  .share-version-notice > svg {
+    margin-top: 11px;
+  }
+}

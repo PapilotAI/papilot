@@ -1,0 +1,9 @@
+{
+  "type": "participant",
+  "seq": 1,
+  "participant": {
+    "participantId": "prt_cccccccccccccccccccc",
+    "displayName": "Ada",
+    "email": "ada@example.org"
+  }
+}
