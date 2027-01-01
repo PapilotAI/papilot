@@ -340,11 +340,6 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
     }
     function keyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
       const composing = isImeComposing(e.nativeEvent);
-      if (!composing && voice.blocked() && sendsMessage(e.nativeEvent, touch())) {
-        e.preventDefault();
-        finishAndSend(isAlternateSubmitKey(e.nativeEvent, loadSendKeyPreference(), isMacPlatform()));
-        return;
-      }
       if (e.key === 'Escape') {
         const escapeAction = resolveComposerEscapeAction({
           composing,
@@ -371,6 +366,11 @@ export function createConversation(api: ConversationApi, canSendHeld: (taskId: s
         if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && matches.length) { e.preventDefault(); setActive(index => (index + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length); return; }
         if (paper && objects === undefined && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return; }
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && matches.length) { e.preventDefault(); pick(matches[Math.min(active, matches.length - 1)]); return; }
+      }
+      if (!composing && voice.blocked() && sendsMessage(e.nativeEvent, touch())) {
+        e.preventDefault();
+        finishAndSend(isAlternateSubmitKey(e.nativeEvent, loadSendKeyPreference(), isMacPlatform()));
+        return;
       }
       if (voice.blocked() && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
       if (e.key === 'ArrowUp' && !value && !readOnly && !composing && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && onEditLatestQueued) {

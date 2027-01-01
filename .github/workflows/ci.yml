@@ -569,6 +569,9 @@ jobs:
       - name: dictation
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
         run: node scripts/check-voice.mjs
+      - name: host-chrome
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
+        run: node scripts/check-host-chrome.mjs
       - name: typeless
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 3 }}
         run: node scripts/check-typeless.mjs

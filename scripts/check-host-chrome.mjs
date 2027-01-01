@@ -190,6 +190,10 @@ try {
     await page.screenshot({ path: `test-results/host-chrome-settings-general-${label}.png` });
 
     if (width >= 600) {
+      await settingsDialog.locator('[data-settings-page="shortcuts"]').click();
+      await expect(settingsDialog.locator('.shortcut-settings')).toBeVisible();
+      await expect(settingsDialog.getByText('Dictation shortcut', { exact: true })).toHaveCount(0);
+
       // Library hides "Zotero on this computer" and folder browser, showing OpenAlex and Zotero account.
       await settingsDialog.locator('[data-settings-page="library"]').click();
       await expect(settingsDialog.getByRole('heading', { name: 'OpenAlex' })).toBeVisible();

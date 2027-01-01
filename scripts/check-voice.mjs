@@ -22,6 +22,7 @@ const task = { id: 'proof', projectId: 'paper', agent: 'codex', name: 'Proof', t
 const runtime = { connected: true, authenticated: true, models: [{ id: 'gpt-5.4', name: 'GPT-5.4', isDefault: true, efforts: ['low'] }] };
 const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper' }], tasks: [task], requests: [], runtime, runtimes: { codex: runtime } };
 const git = { branch: 'main', files: [] };
+const annotations = [{ id: 'n1', projectId: 'paper', key: 'pdf', page: 0, rect: [.15,.1,.25,.2], rects: [[.15,.1,.25,.2]], quote: 'Proof', comment: 'Revise the proof.', source: null, createdAt: 1 }];
 const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'));
 let fail = false, delay, recognized = 0, interrupt = false, replay = false;
 let local = true, downloading = 0, cpuRetry = 0;
@@ -75,7 +76,8 @@ await page.route('**/api/**', async route => {
   if (url.endsWith('/skills')) return json({ skills: [] });
   if (url.endsWith('/items')) return json({ items: [] });
   if (url.endsWith('/git')) return json(git);
-  if (url.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'pdf', pages: [[612,792],[612,792]] }, annotations: [] });
+  if (url.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: 'pdf', pages: [[612,792],[612,792]] }, annotations });
+  if (url.endsWith('/manuscript/completions')) return json({ labels: [{ label: 'fig:results', file: 'main.tex', line: 5 }], bibliography: [] });
   if (url.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.endsWith('/manuscript/words')) return json(words[Number(new URL(req.url()).searchParams.get('page'))]);
   if (url.endsWith('/annotations')) { created.push(req.postDataJSON()); return json({ id: 'note', ...created.at(-1) }); }
@@ -105,17 +107,23 @@ async function start(root) {
 }
 try {
   await page.goto(origin);
+  await page.locator('.manuscript-link').click();
+  if (!await page.getByRole('complementary', { name: 'PDF note library' }).isVisible()) await page.getByRole('button', { name: /^My notes(?: · .+)?$/ }).click();
+  const inline = page.locator('.notes-panel [data-note="n1"]');
+  await inline.locator('.pdf-note-text').click();
+  await button(inline, 'Start dictation').click();
+  assert.equal(operations.length, 0);
+  await button(inline, 'Download model').click();
+  await expect(inline.locator('.voice-preview')).toContainText('Whisper Small');
+  await expect(inline.locator('textarea')).toHaveValue('Revise the proof.');
+  await button(inline, 'Cancel dictation').click();
+  await expect.poll(() => operations).toEqual(['download', 'cancel']);
+
   await page.locator('[data-task="proof"] .task-link').click();
   const form = page.locator('#conversation-panel form.composer'), field = form.locator('> textarea');
   await button(form, 'Start dictation').click();
   await expect(form.getByLabel('Model', { exact: true })).toContainText('Whisper Small · 258 MiB');
-  assert.equal(operations.length, 0);
   await shot('setup');
-  await button(form, 'Download model').click();
-  await expect(form.locator('.voice-preview')).toContainText('Whisper Small');
-  await button(form, 'Cancel dictation').click();
-  await expect.poll(() => operations).toEqual(['download', 'cancel']);
-  await button(form, 'Start dictation').click();
   await button(form, 'Download model').click();
   await expect(form.getByText('Model ready. Press the microphone to record.')).toBeVisible();
   assert.equal(recognized, 0);
@@ -179,6 +187,16 @@ try {
   await page.keyboard.press('Escape');
   await finished();
   await expect(field).toHaveValue('Please clarify the proof now.');
+  await field.fill('See ');
+  await start(form);
+  await field.pressSequentially('@fig');
+  await expect(form.getByRole('option').first()).toBeVisible();
+  await field.press('Enter');
+  await expect(field).toHaveValue('See @fig:results ');
+  await expect(button(form, 'Stop dictation')).toBeVisible();
+  assert.equal(sent.length, 0);
+  await page.keyboard.press('Escape');
+  await finished();
   await field.fill('');
   const other = await page.context().newPage();
   await other.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<title>Preferences</title>' }));

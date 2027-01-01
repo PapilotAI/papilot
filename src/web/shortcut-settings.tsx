@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import { t } from './i18n.ts';
+import { Voice } from './voice/dictation.tsx';
 import { DictationKey } from './voice/shortcut.tsx';
 import { ShortcutKeyboard, shortcutTone } from './shortcut-keyboard.tsx';
 import './shortcut-settings.css';
@@ -8,6 +9,7 @@ import { workspaceModifierLabel, workspaceShortcutLabel } from './workspace-swit
 import { bindingLabel, defaults, keyBinding, reservedBinding, resolveShortcuts, saveShortcutBindings, saveShortcuts, shortcutActions, useShortcutBindings, useShortcuts, type ShortcutAction } from './shortcuts.ts';
 
 export function ShortcutSettings() {
+  const voice = useContext(Voice);
   const shortcuts = useShortcuts(), bindings = useShortcutBindings();
   const [editing, setEditing] = useState<ShortcutAction | null>(null), [error, setError] = useState('');
   const [highlighted, setHighlighted] = useState<ShortcutAction | null>(null);
@@ -56,7 +58,7 @@ export function ShortcutSettings() {
       <p className="settings-intro">{t('Hold {key} and press ` to cycle. Shift reverses; release {key} to switch. Esc cancels.', { key: workspaceModifierLabel })}</p>
       <dl>
         <div><dt>{t('Command palette')}</dt><dd><kbd>{commandPaletteShortcutLabel(mac)}</kbd></dd></div>
-        <div><dt>{t('Dictation shortcut')}</dt><dd><DictationKey/></dd></div>
+        {voice && <div><dt>{t('Dictation shortcut')}</dt><dd><DictationKey/></dd></div>}
         <div><dt>{t('Switch tasks and manuscript')}</dt><dd><kbd>{workspaceShortcutLabel}</kbd></dd></div>
       </dl>
     </section>
