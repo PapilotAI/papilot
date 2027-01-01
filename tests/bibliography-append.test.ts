@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { realPath } from '../src/server/real-path.ts';
 import { appendReference, readBibliographies } from '../src/server/writer/bibliography.ts';
 
 const name = 'refs.bib', entry = '@book{new,title={Second}}';
 function fixture(t: TestContext, before?: string) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-bib-'));
+  // Papilot writes to the resolved path, and Windows can supply a short one.
+  const root = realPath(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-bib-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, name);
   if (before !== undefined) fs.writeFileSync(file, before);

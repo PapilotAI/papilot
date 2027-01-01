@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { PDFDocument } from 'pdf-lib';
 import { buildApp, gitQueue } from '../src/server/app.ts';
+import { realPath } from '../src/server/real-path.ts';
 import { Library, type Fetch } from '../src/server/library.ts';
 import { MAX_IMPORT_PDF_BYTES } from '../src/server/library-additions.ts';
 import { LibraryIndex } from '../src/server/library-index.ts';
@@ -33,7 +34,7 @@ async function pdf(text: string, subject = '', second = '') {
 }
 
 async function fixture(t: TestContext, fetcher?: Fetch) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-additions-'));
+  const root = realPath(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-additions-')));
   const dir = path.join(root, 'library'), staging = path.join(dir, 'staging');
   fs.mkdirSync(staging, { recursive: true });
   fs.writeFileSync(path.join(staging, '701cca52-a36a-4270-a6eb-13ac17d6c387.pdf'), 'abandoned');
