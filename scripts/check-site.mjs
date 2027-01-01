@@ -20,6 +20,10 @@ const checkAgentRoster = async page => {
   assert.deepEqual(await grid.getByRole('listitem').evaluateAll(items => items.map(item => [...item.classList].find(name => name !== 'agent'))), codingAgents, 'the homepage lists every supported coding agent');
   assert.equal(await grid.locator('i[aria-hidden="true"]').count(), codingAgents.length, 'brand marks do not duplicate the visible names');
 };
+// The online demo is not an installable app.
+for (const page of ['_site/demo/index.html', '_site/demo/src/web/playground/review.html']) {
+  assert.doesNotMatch(fs.readFileSync(page, 'utf8'), /rel="?manifest/, `${page} does not link the web app manifest`);
+}
 const route = locale => locale === 'en' ? '/' : `/${locale}/`;
 const universe = 'https://papilot.ai/universe/';
 const server = Fastify();
