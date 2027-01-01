@@ -31,6 +31,7 @@
   "Anthropic extended thinking needs more than 1024 output tokens.": "Anthropic 延伸思考需要超過 1024 個輸出 token。",
   "Antigravity cannot safely grant access to this image path. Move the Papilot data folder to a path without parentheses or wildcards.": "Antigravity 無法安全地授予此圖片路徑的存取權限。請將 Papilot 資料夾移至不含括號或萬用字元的路徑。",
   "Antigravity did not report structured usage.": "Antigravity 未回報結構化用量資料。",
+  "Antigravity is not signed in on this host. Run agy to sign in, then select Refresh.": "Antigravity 尚未在此主機上登入。請執行 agy 登入，然後選取「重新整理」。",
   "Antigravity stopped because an operation needed permission.": "Antigravity 因某項操作需要權限而停止。",
   "Antigravity stopped because an operation needed permission. Ask it to continue without that operation, or select Always proceed (approves all tools) and ask it to continue.": "Antigravity 因某項操作需要權限而停止。請要求它在不執行該操作的情況下繼續，或選擇「一律執行」（核准所有工具）並要求它繼續。",
   "Attachment not found.": "找不到附件。",

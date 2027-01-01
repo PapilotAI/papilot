@@ -229,6 +229,12 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     if (view.kind === 'chat') {
       const task = snapshot?.tasks.find(task => task.id === selectedTask);
+      // Match the composer's entire GET, including the query. Only tasks
+      // without a worktree may request the project manuscript directly.
+      if (task && !write && pathname === `/api/projects/${encode(task.projectId)}/manuscript/completions`) {
+        const query = '?mentions=1' + (task.worktree ? '&taskId=' + encode(task.id) : '');
+        if (route === pathname + query) return;
+      }
       const prefix = task && `/api/tasks/${task.id}/`;
       if (prefix && pathname.startsWith(prefix)) {
         const action = pathname.slice(prefix.length);

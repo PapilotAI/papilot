@@ -31,6 +31,7 @@
   "Anthropic extended thinking needs more than 1024 output tokens.": "Anthropics utökade resonemang kräver fler än 1024 utdatatoken.",
   "Antigravity cannot safely grant access to this image path. Move the Papilot data folder to a path without parentheses or wildcards.": "Antigravity kan inte ge åtkomst till denna bildsökväg på ett säkert sätt. Flytta Papilots datamapp till en sökväg utan parenteser eller jokertecken.",
   "Antigravity did not report structured usage.": "Antigravity rapporterade inga strukturerade användningsdata.",
+  "Antigravity is not signed in on this host. Run agy to sign in, then select Refresh.": "Antigravity är inte inloggat på den här värden. Kör agy för att logga in och välj sedan Uppdatera.",
   "Antigravity stopped because an operation needed permission.": "Antigravity stoppades eftersom en åtgärd krävde behörighet.",
   "Antigravity stopped because an operation needed permission. Ask it to continue without that operation, or select Always proceed (approves all tools) and ask it to continue.": "Antigravity stoppades eftersom en åtgärd krävde behörighet. Be den att fortsätta utan den åtgärden, eller välj Fortsätt alltid (godkänner alla verktyg) och be den att fortsätta.",
   "Attachment not found.": "Bilagan hittades inte.",

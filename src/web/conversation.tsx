@@ -44,7 +44,8 @@ import { isPlayground, requestPlaygroundDownload } from './playground-mode.ts';
 import { notificationPrecondition, pendingSyncNotification, visibleTimeline } from './refresh.ts';
 import { ReviewDraftCards } from './review-draft-cards.tsx';
 import { reviewDraft, reviewNoteSummary, reviewSubmission, useReviewDraft } from './review-draft.ts';
-import { SkillChip, SkillMenu, SkillPicker, matchSkills, skillQuery } from './skills.tsx';
+import { CompletionMenu, composerTrigger, rankMentions, replaceTrigger, usePaperObjects, type DismissedTrigger, type Mention } from './composer-mentions.tsx';
+import { SkillChip, SkillPicker, matchSkills } from './skills.tsx';
 import { browserStorage } from './storage.ts';
 import { TaskModelPicker } from './task-model-picker.tsx';
 import { TaskPermissionOptions } from './task-permissions.tsx';
@@ -96,7 +97,7 @@ export function createConversation(api: ConversationApi) {
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, syncContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { reviewContent?: React.ReactNode; syncContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
+  function Composer({ projectId, taskId, label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, formRef: externalFormRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, syncContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued, pasted, collapsed, collapsedContent, onTextareaHeight, onFocusChange, onSkillMenuOpenChange }: { projectId?: string; taskId?: string; reviewContent?: React.ReactNode; syncContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; formRef?: React.RefObject<HTMLFormElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[]; pasted?: PastedTextDraft; collapsed?: boolean; collapsedContent?: React.ReactNode; onTextareaHeight?: (height: number) => void; onFocusChange?: (focused: boolean) => void; onSkillMenuOpenChange?: (open: boolean) => void }) {
     const internalFormRef = useRef<HTMLFormElement>(null), formRef = externalFormRef || internalFormRef;
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0), pasteAsPlainTextUntil = useRef(0);
@@ -105,10 +106,23 @@ export function createConversation(api: ConversationApi) {
     const canAttach = Boolean(attachments && upload && !readOnly && !filesDisabled);
     const hasFiles = (transfer: DataTransfer | null) => Boolean(transfer && Array.from(transfer.types ?? []).includes('Files'));
     function addFiles(files: File[]) { if (canAttach && files.length) { void attachments!.add(files, upload!); input.current?.focus(); } }
-    const menuId = useId(), [dismissed, setDismissed] = useState<string | null>(null), [active, setActive] = useState(0);
-    const query = skills?.length && onSkill && !readOnly ? skillQuery(value) : null;
-    const open = query !== null && dismissed !== value, matches = open ? matchSkills(skills!, query) : [];
-    useEffect(() => setActive(0), [query]);
+    const menuId = useId(), [dismissed, setDismissed] = useState<DismissedTrigger | null>(null), [active, setActive] = useState(0);
+    const [caret, setCaret] = useState(-1);
+    const track = (area: HTMLTextAreaElement) => setCaret(area.ownerDocument.activeElement === area && area.selectionStart === area.selectionEnd ? area.selectionStart : -1);
+    useEffect(() => {
+      const area = input.current;
+      if (!area) return;
+      const changed = () => track(area);
+      area.addEventListener('selectionchange', changed);
+      return () => area.removeEventListener('selectionchange', changed);
+    }, [input]);
+    const trigger = readOnly ? null : composerTrigger(value, caret, dismissed);
+    const paper = Boolean(trigger?.paper);
+    const open = Boolean(trigger && (paper ? projectId : skills?.length && onSkill));
+    const objects = usePaperObjects(api, open && paper ? `/projects/${projectId}/manuscript/completions?mentions=1${taskId ? '&taskId=' + encodeURIComponent(taskId) : ''}` : null);
+    const query = trigger?.query ?? '';
+    const matches = useMemo(() => !open ? [] : paper ? rankMentions(objects ?? [], query) : matchSkills(skills!, query), [open, paper, query, skills, objects]);
+    useLayoutEffect(() => setActive(0), [query, paper, open, trigger?.start]);
     useEffect(() => { onSkillMenuOpenChange?.(open); }, [open, onSkillMenuOpenChange]);
     useEffect(() => {
       if (!pasted || readOnly) {
@@ -141,8 +155,11 @@ export function createConversation(api: ConversationApi) {
         historyState.current = resetPromptHistory();
       }
     }, [value]);
-    // Escape closes the menu until the text changes.
-    useEffect(() => { if (dismissed !== null && value !== dismissed) setDismissed(null); }, [value, dismissed]);
+    useEffect(() => { if (dismissed && value !== dismissed.value) setDismissed(null); }, [value, dismissed]);
+    function dismissHistoryTrigger(value: string) {
+      const last = composerTrigger(value, value.length);
+      setDismissed(last && { value, start: last.start });
+    }
     useEffect(() => {
       if (!canAttach && dragging) { dragDepth.current = 0; setDragging(false); }
     }, [canAttach, dragging]);
@@ -216,7 +233,43 @@ export function createConversation(api: ConversationApi) {
     }, [input, syncHeight, onTextareaHeight]);
     useEffect(() => { if (autoFocus && !touch()) input.current?.focus(); }, [autoFocus, input]);
     function edit(next: string) { historyState.current = resetPromptHistory(); onChange(next); }
-    function pick(chosen: Skill) { onSkill?.(chosen); edit(''); input.current?.focus(); }
+    // Let the textarea own text undo. Only replay a chip change when the
+    // browser crosses the corresponding slash deletion in this draft.
+    type SkillEdit = { before: string; after: string; previous: Skill | null; chosen: Skill };
+    const skillHistory = useRef<{ undo: SkillEdit[]; redo: SkillEdit[] }>({ undo: [], redo: [] });
+    useLayoutEffect(() => {
+      skillHistory.current = { undo: [], redo: [] };
+    }, [projectId, taskId, editingQueued]);
+    function inputChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
+      const { undo, redo } = skillHistory.current;
+      const next = event.target.value, type = (event.nativeEvent as InputEvent).inputType;
+      if (type === 'historyUndo') {
+        const entry = undo.at(-1);
+        if (entry && value === entry.after && next === entry.before && skill?.id === entry.chosen.id) {
+          redo.push(undo.pop()!);
+          onSkill?.(entry.previous);
+        }
+      } else if (type === 'historyRedo') {
+        const entry = redo.at(-1);
+        if (entry && value === entry.before && next === entry.after && (skill?.id ?? null) === (entry.previous?.id ?? null)) {
+          undo.push(redo.pop()!);
+          onSkill?.(entry.chosen);
+        }
+      } else redo.length = 0;
+      track(event.target);
+      edit(next);
+    }
+    function pick(chosen: Skill | Mention) {
+      const area = input.current;
+      if (!area || !trigger) return;
+      const fallback = replaceTrigger(area, trigger, chosen);
+      if (!('token' in chosen)) {
+        if (fallback === undefined) skillHistory.current.undo.push({ before: value, after: area.value, previous: skill ?? null, chosen });
+        onSkill?.(chosen);
+      }
+      if (fallback !== undefined) edit(fallback);
+      setDismissed({ value: area.value, start: trigger.start });
+    }
     function focusAtEnd(area: HTMLTextAreaElement) {
       area.focus({ preventScroll: true });
       const end = area.value.length;
@@ -254,10 +307,10 @@ export function createConversation(api: ConversationApi) {
           menuOpen: open,
           editingQueued: Boolean(editingQueued && onCancelEdit),
         });
-        if (escapeAction === 'close-menu') {
+        if (escapeAction === 'close-menu' && trigger) {
           e.preventDefault();
           e.stopPropagation();
-          setDismissed(value);
+          setDismissed({ value, start: trigger.start });
           input.current?.focus();
           return;
         }
@@ -272,6 +325,7 @@ export function createConversation(api: ConversationApi) {
       }
       if (open && !composing && !e.altKey && !e.metaKey && !e.ctrlKey) {
         if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && matches.length) { e.preventDefault(); setActive(index => (index + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length); return; }
+        if (paper && objects === undefined && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return; }
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && matches.length) { e.preventDefault(); pick(matches[Math.min(active, matches.length - 1)]); return; }
       }
       if (e.key === 'ArrowUp' && !value && !readOnly && !composing && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && onEditLatestQueued) {
@@ -285,7 +339,7 @@ export function createConversation(api: ConversationApi) {
             if (result) {
               e.preventDefault();
               historyState.current = result.state;
-              if (result.changed) { pendingCaret.current = 'up'; setDismissed(result.value); onChange(result.value, true); }
+              if (result.changed) { pendingCaret.current = 'up'; dismissHistoryTrigger(result.value); onChange(result.value, true); }
               return;
             }
           } else if (e.key === 'ArrowDown' && historyState.current.index !== -1 && isCaretOnLastLine(value, area.selectionEnd) && isOnLastVisualLine(area)) {
@@ -293,7 +347,7 @@ export function createConversation(api: ConversationApi) {
             if (result) {
               e.preventDefault();
               historyState.current = result.state;
-              if (result.changed) { pendingCaret.current = 'down'; setDismissed(result.value); onChange(result.value, true); }
+              if (result.changed) { pendingCaret.current = 'down'; dismissHistoryTrigger(result.value); onChange(result.value, true); }
               return;
             }
           }
@@ -357,10 +411,12 @@ export function createConversation(api: ConversationApi) {
       }} onAfterMutate={() => input.current?.focus({ preventScroll: true })}/>}
       {dragging && <div className="attachment-drop-hint">{t('Drop files to attach')}</div>}
       {imageHint && <p className="attachment-agent-hint">{t('Antigravity opens images through its file tools. For direct image input, choose Codex or Claude.')}</p>}
-      {open && <SkillMenu id={menuId} skills={matches} active={active} onActive={setActive} onPick={pick}/>}
+      {open && <CompletionMenu id={menuId} paper={paper} matches={matches} active={Math.min(active, matches.length - 1)}
+        empty={!paper ? t('No matching skills') : objects === undefined ? t('Loading…') : objects === null ? t('Source unavailable') : t('No matches')} onActive={setActive} onPick={pick}/>}
       {skill && <div className="composer-skill"><SkillChip skill={skill} onRemove={onSkill && !readOnly ? () => { onSkill(null); input.current?.focus(); } : undefined}/></div>}
-      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={e => edit(e.target.value)} onKeyDown={keyDown} onFocus={() => onFocusChange?.(true)} onBlur={() => onFocusChange?.(false)}
-        {...(onSkill && skills?.length ? { 'aria-autocomplete': 'list' as const, 'aria-controls': open ? menuId : undefined, 'aria-activedescendant': open && matches.length ? `${menuId}-${Math.min(active, matches.length - 1)}` : undefined } : {})}/>
+      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={inputChange} onSelect={e => track(e.currentTarget)} onKeyDown={keyDown}
+        onFocus={e => { track(e.currentTarget); onFocusChange?.(true); }} onBlur={() => { setCaret(-1); onFocusChange?.(false); }}
+        {...(projectId || onSkill && skills?.length ? { 'aria-autocomplete': 'list' as const, 'aria-controls': open ? menuId : undefined, 'aria-activedescendant': open && matches.length ? `${menuId}-${Math.min(active, matches.length - 1)}` : undefined } : {})}/>
       <div className="composer-footer">{typeof footer === 'function' ? footer(() => fileInput.current?.click()) : footer}{action}</div>
     </form>;
   }
@@ -1807,7 +1863,7 @@ export function createConversation(api: ConversationApi) {
             }}
           />
         )}
-        <Composer
+        <Composer projectId={task.projectId} taskId={task.worktree ? task.id : undefined}
           formRef={composerFormRef}
           editingQueued={Boolean(editingQueued)}
           onCancelEdit={cancelEditQueued}

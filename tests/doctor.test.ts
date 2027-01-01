@@ -506,6 +506,26 @@ test('doctor marks a timeout before process cleanup reports a plain exit code', 
   } finally { f.cleanup(); }
 });
 
+test('doctor names a signed-out Antigravity CLI from its login status, without its stderr', async () => {
+  const f = fixture();
+  try {
+    f.baseTools();
+    for (const [version, status, detail, listing = 1] of [['1.6.4', 1, /: not signed in$/], ['1.6.4', 0, /: failed \(1\)$/], ['1.5.27', 1, /: failed \(1\)$/], ['1.6.4', 1, /: failed \(2\)$/, 2]] as const) {
+      const agy = f.tool('agy', `
+        const args = process.argv.slice(2).join(' ');
+        if (args === '--version') { console.log('${version}'); process.exit(0); }
+        console.error('account-secret-value');
+        process.exit(args === 'login --status' ? ${status} : ${listing});
+      `);
+      const { report } = await f.run(['--json'], { PAPILOT_AGY_BIN: agy });
+      const check = item(report, 'agent.antigravity');
+      assert.equal(check.ok, false);
+      assert.match(check.detail, detail, `agy ${version}, login status ${status}`);
+      assert.equal(check.detail.includes('account-secret-value'), false, 'raw stderr must remain withheld');
+    }
+  } finally { f.cleanup(); }
+});
+
 test('doctor checks the AGY structured catalog with extended budget, legacy retry, and safe exhausted-timeout diagnostics', async () => {
   const f = fixture();
   const timeoutsFile = path.join(f.dir, 'agy-timeouts');

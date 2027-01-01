@@ -31,6 +31,7 @@
   "Anthropic extended thinking needs more than 1024 output tokens.": "Anthropic の拡張思考には 1024 トークンを超える出力枠が必要です。",
   "Antigravity cannot safely grant access to this image path. Move the Papilot data folder to a path without parentheses or wildcards.": "Antigravity はこの画像パスへのアクセスを安全に許可できません。Papilot のデータフォルダーを、括弧やワイルドカードを含まないパスに移動してください。",
   "Antigravity did not report structured usage.": "Antigravity は構造化された使用量データを報告しませんでした。",
+  "Antigravity is not signed in on this host. Run agy to sign in, then select Refresh.": "このホストでは Antigravity にサインインしていません。agy を実行してサインインし、「更新」を選択してください。",
   "Antigravity stopped because an operation needed permission.": "操作に権限が必要なため、Antigravityは停止しました。",
   "Antigravity stopped because an operation needed permission. Ask it to continue without that operation, or select Always proceed (approves all tools) and ask it to continue.": "操作に権限が必要なため、Antigravityは停止しました。その操作を行わずに続行するよう指示するか、「常に実行」（すべてのツールを承認）を選択して続行するよう指示してください。",
   "Attachment not found.": "添付ファイルが見つかりません。",

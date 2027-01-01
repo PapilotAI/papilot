@@ -311,6 +311,18 @@ test('review actions use the current task and protect aliased unsaved buffers', 
     assert.equal(openedResources.length, 2);
     assert.deepEqual(errors.splice(0), Array(3).fill('This resource is not available in this conversation.'));
     requestReply = { status: 200, text: '{}' };
+    // The chat bridge forwards only the selected task's read-only mention lookup.
+    const projectMentions = '/api/projects/project/manuscript/completions?mentions=1';
+    const mentions = projectMentions + '&taskId=task';
+    requests.length = 0;
+    assert.equal((await send({ type: 'api', route: mentions })).error, undefined);
+    for (const route of [projectMentions, mentions.replace('/project/', '/other/'), projectMentions + '&taskId=local-task',
+      mentions + '&taskId=local-task', mentions + '&mentions=1', mentions + '&document=..%2Foutside.tex',
+      projectMentions + '&taskId=..%2Ftask', mentions.replace('mentions=1', 'mentions=0')]) {
+      assert.match((await send({ type: 'api', route })).error, /not available in this view/, route);
+    }
+    assert.match((await send({ type: 'api', route: mentions, body: {} })).error, /not available in this view/);
+    assert.deepEqual(requests, [mentions]);
     const manualActions = [
       { type: 'api', route: '/api/tasks/task/manual-prompt' },
       { type: 'api', route: '/api/tasks/task/manual-reply', body: { reply: 'Revise the introduction' } },
@@ -346,6 +358,12 @@ test('review actions use the current task and protect aliased unsaved buffers', 
       { route: '/api/projects/other/sync-manuscript', body: sync },
     ]) assert.match((await send({ type: 'api', ...action })).error, /not available in this view/);
     assert.deepEqual(methods, ['GET', 'POST', 'DELETE']);
+    snapshot = { ...snapshot, tasks: [preparing] };
+    await extension.refresh();
+    await commands.get('papilot.openTask')!(preparing);
+    assert.equal((await send({ type: 'api', route: projectMentions })).error, undefined);
+    assert.match((await send({ type: 'api', route: mentions })).error, /not available in this view/);
+    assert.equal(requests.at(-1), projectMentions);
   } finally {
     watch.close();
     for (const item of subscriptions.toReversed()) item.dispose();

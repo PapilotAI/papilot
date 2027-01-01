@@ -31,6 +31,7 @@
   "Anthropic extended thinking needs more than 1024 output tokens.": "O raciocínio estendido da Anthropic requer mais de 1024 tokens de saída.",
   "Antigravity cannot safely grant access to this image path. Move the Papilot data folder to a path without parentheses or wildcards.": "O Antigravity não consegue conceder acesso a este caminho de imagem com segurança. Mova a pasta de dados do Papilot para um caminho sem parênteses ou caracteres curinga.",
   "Antigravity did not report structured usage.": "O Antigravity não informou dados de uso estruturados.",
+  "Antigravity is not signed in on this host. Run agy to sign in, then select Refresh.": "O Antigravity não está conectado neste host. Execute agy para fazer login e selecione Atualizar.",
   "Antigravity stopped because an operation needed permission.": "O Antigravity parou porque uma operação precisava de permissão.",
   "Antigravity stopped because an operation needed permission. Ask it to continue without that operation, or select Always proceed (approves all tools) and ask it to continue.": "O Antigravity parou porque uma operação precisava de permissão. Peça para continuar sem essa operação ou selecione Sempre prosseguir (aprova todas as ferramentas) e peça para continuar.",
   "Attachment not found.": "Anexo não encontrado.",
