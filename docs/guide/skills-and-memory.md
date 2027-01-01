@@ -10,11 +10,21 @@ Click a source reference such as `sections/method.tex:42` or a **Changes** row i
 
 Alt-click (Option-click on Mac) to go straight to the file. Hover over a reference, focus it with the keyboard or tap **…** on mobile to open the source or copy the path and line number. A reference such as `main.tex:7:3` opens line 7 and keeps the column number when copied. References outside the project can only be copied. Apostrophes, commas and ASCII semicolons inside a `file://` URL are part of the path. A line number ends the URL, so `main.tex:7` and `refs.bib:2` can also appear together as `file://./main.tex:7,refs.bib:2`.
 
-Filenames and folders can include Chinese, Japanese or Korean characters, as in `附录A.tex:2` and `章节/引言.tex:2`. Use backticks around a full path that contains spaces, as in `` `my dir/my paper.tex:7` ``, or angle brackets inside a Markdown link, as in `[chapter](<my dir/my paper.tex:7>)`. When a path touches surrounding text, Papilot looks for the longest matching filename or folder. On macOS and Linux, `请阅读附录\_A.tex:7` opens line 7 of `附录_A.tex` even if the file is missing from the initial list. You can mix plain and formatted references, as in `` 见main.tex:7和`my paper.tex:7`。 ``.
+Filenames and folders can include Chinese, Japanese or Korean characters, as in `附录A.tex:2` and `章节/引言.tex:2`. Use backticks around a full path that contains spaces, as in `` `my dir/my paper.tex:7` ``, or put the path in angle brackets inside a Markdown link. When a path touches surrounding text, Papilot looks for the longest matching filename or folder. On macOS and Linux, `请阅读附录\_A.tex:7` opens line 7 of `附录_A.tex` even if the file is missing from the initial list. You can mix plain and formatted references, as in `` 见main.tex:7和`my paper.tex:7`。 ``.
 
-On Windows, plain paths, inline code, Markdown links (including reference-style links) and file URLs use the capitalization from the workspace, even when the file list is incomplete. A backslash in `chapters\_main.tex#L7C3` separates the folder from the filename. This reference opens line 7 and copies as `chapters/_main.tex:7:3`. The folder is preserved even when Markdown escapes the line, column or range markers, as in `chapters\_main.tex\:7\:3` or `chapters\_main.tex\#L7\-L10`. A Markdown link without a line number, such as `[chapter](chapters\_main.tex)`, opens the same file at line 1. In a link such as `[chapter](D&amp;E\_main.tex)`, Papilot reads `&amp;` as `&` and opens `D&E/_main.tex`.
+On Windows, plain paths, inline code, Markdown links (including reference-style links) and file URLs use the capitalization from the workspace, even when the file list is incomplete. A backslash in `chapters\_main.tex#L7C3` separates the folder from the filename. This reference opens line 7 and copies as `chapters/_main.tex:7:3`. The folder is preserved even when Markdown escapes the line, column or range markers, as in `chapters\_main.tex\:7\:3` or `chapters\_main.tex\#L7\-L10`. A Markdown link without a line number opens the file at line 1. In the third example below, Papilot reads `&amp;` as `&` and opens `D&E/_main.tex`.
 
-For Markdown images that point to a source location, click the image label to open the file. Both `![Figure](chapters/main.tex:7)` and `![Figure][a]` with the definition `[a]: chapters/main.tex:7` open line 7 without loading an image.
+For Markdown images that point to a source location, click the image label to open the file. Both **Figure** labels below open line 7 without loading an image.
+
+```markdown
+[chapter](<my dir/my paper.tex:7>)
+[chapter](chapters\_main.tex)
+[chapter](D&amp;E\_main.tex)
+![Figure](chapters/main.tex:7)
+![Figure][a]
+
+[a]: chapters/main.tex:7
+```
 
 ### Built-in skills
 
