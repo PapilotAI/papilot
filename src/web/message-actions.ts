@@ -1,4 +1,4 @@
-import { readNotesInstructions } from '../notes.ts';
+import { authorText } from '../notes.ts';
 import type { TimelineItem, UserMessageIntent } from '../shared.ts';
 import type { ReviewMark } from './review-draft.ts';
 
@@ -302,10 +302,8 @@ export function buildReplyToResponseMark(
 export function extractEditableUserPrompt(
   item: Pick<TimelineItem, 'text' | 'meta'>,
 ): { text: string; skillId: string | null } {
-  const isNotesItem = Boolean(item.meta?.notes || readNotesInstructions(item.text));
-  const text = isNotesItem
-    ? (item.meta?.request ?? '').trim()
-    : (item.meta?.request ?? item.text ?? '').trim();
+  // A prompt Papilot wrote from notes is not the author's to edit; only their request is.
+  const text = (item.meta?.request ?? authorText(item)).trim();
   const skillId = item.meta?.skill?.id ?? null;
   return { text, skillId };
 }

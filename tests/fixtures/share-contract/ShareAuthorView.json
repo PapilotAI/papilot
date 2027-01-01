@@ -1,0 +1,42 @@
+{
+  "shareId": "shr_aaaaaaaaaaaaaaaaaaaa",
+  "title": "A paper",
+  "authorName": "Author",
+  "status": "active",
+  "createdAt": "2026-12-01T12:00:00.000Z",
+  "expiresAt": "2026-12-31T12:00:00.000Z",
+  "versions": [
+    {
+      "version": 1,
+      "createdAt": "2026-12-01T12:00:10.000Z",
+      "pdf": {
+        "byteSize": 28110,
+        "sha256": "9f2c1e3b5a7d48c0b6e1f4a2d3c5b7e9a1c3e5f70b2d4f6a8c0e2a4c6e8b0d2f",
+        "pageCount": 2
+      }
+    },
+    {
+      "version": 2,
+      "createdAt": "2026-12-03T08:00:00.000Z",
+      "pdf": {
+        "byteSize": 29020,
+        "sha256": "05af9e8e57d3dd337de20c15912e5d62f93c6d6171a8797bd2b5c211960933b8",
+        "pageCount": 2
+      }
+    }
+  ],
+  "participants": [
+    {
+      "participantId": "prt_cccccccccccccccccccc",
+      "displayName": "Ada",
+      "email": "ada@example.org",
+      "commentCount": 1
+    },
+    {
+      "participantId": "prt_eeeeeeeeeeeeeeeeeeee",
+      "displayName": "Guest",
+      "email": null,
+      "commentCount": 0
+    }
+  ]
+}
