@@ -434,7 +434,11 @@ try {
   await unloading;
   assert.equal(await draft.inputValue(), 'Do not lose this note.');
   page.on('dialog', decline);
-  await protect(() => page.evaluate(() => window.openFixtureTask('task')));
+  await protect(async () => {
+    const warning = page.waitForEvent('dialog');
+    await page.evaluate(() => window.openFixtureTask('task'));
+    await warning;
+  });
   await protect(() => page.evaluate(() => window.openFixtureFolder('/fixture')));
   await shot('protected-note');
   page.off('dialog', decline);

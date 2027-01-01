@@ -1464,13 +1464,25 @@ export class Library {
     }
   }
 
+  private agentTarget(input: LibraryInput) {
+    const known = this.works.known(input), by = lookupId(known);
+    // A title check can return another work's DOI. The agent chose the
+    // bibliography entry, so use its own identity to check and keep the PDF.
+    const owner = input.check?.status === 'verified' && by && this.works.owner(by);
+    if (owner) {
+      const entry = this.works.known({ ...input, check: undefined });
+      if (entry.workId && entry.workId !== owner) return entry;
+    }
+    return known;
+  }
+
   /** Add a PDF an agent found at a public address for an entry without one.
    * The library downloads it itself and keeps it only when its first page
    * shows the work's DOI or full title, so that a later paper citing the
    * work, as one by the same authors may, is not taken for it; a refusal
    * says why, for the agent to look further. */
   async addFrom(url: string, input: LibraryInput) {
-    const known = this.works.known(input), refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+    const known = this.agentTarget(input), refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
     if (!known.ids.length) throw refuse('This entry has no DOI, arXiv identifier, author or year to keep a PDF for. Tell the author.');
     if (this.linked(known)) throw refuse(`${input.key} already has a PDF in the library.`);
     const got = await this.download(url);
@@ -1483,7 +1495,7 @@ export class Library {
    * through Papilot Desktop's built-in browser), enforcing the same first-page
    * title/DOI check and rejection tracking as addFrom. */
   async addFromBytes(bytes: Uint8Array, input: LibraryInput, sourceUrl = '') {
-    const known = this.works.known(input), refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+    const known = this.agentTarget(input), refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
     if (!known.ids.length) throw refuse('This entry has no DOI, arXiv identifier, author or year to keep a PDF for. Tell the author.');
     if (this.linked(known)) throw refuse(`${input.key} already has a PDF in the library.`);
     if (!isPdf(bytes)) throw refuse('This file is not a PDF.');

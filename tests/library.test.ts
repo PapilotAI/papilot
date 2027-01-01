@@ -781,16 +781,25 @@ test('joining two works does not bring back an upload the author took away from 
   assert.equal(works.pdf(works.resolve(id)!)?.source, 'author');
   await library.idle();
 });
-test('a PDF an agent adds stays with the entry it was added for when its verified DOI was wrong', async t => {
-  const library = onlineLibrary(t), { works } = library;
-  const fields = { title: waves.fields.title, author: 'Stone, May' };
-  const input = entry('ours', { ...fields, year: '2022', journal: 'Original Journal' }), [id] = works.ingest([input]);
-  const [other] = works.ingest([entry('theirs', { ...fields, journal: 'Other Journal', doi: waves.fields.doi })]);
-  await library.addFromBytes(pdf(waves.fields.title + ' - Original Journal', 'DOI: 10.1234/correct'), { ...input, check: verified(waves.fields.doi) });
-  works.ingest([{ ...input, fields: { ...input.fields, doi: '10.1234/correct' } }]);
-  assert.equal(works.pdf(id)?.source, 'agent');
-  assert.equal(works.pdf(other), null);
-});
+for (const older of ['ours', 'theirs']) {
+  test(`an agent PDF stays with its entry when the verified DOI was wrong (${older} first)`, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    const library = onlineLibrary(t), { works } = library;
+    const fields = { title: waves.fields.title, author: 'Stone, May' };
+    const input = entry('ours', { ...fields, year: '2022', journal: 'Original Journal' });
+    const other = entry('theirs', { ...fields, journal: 'Other Journal', doi: waves.fields.doi });
+    works.ingest([older === 'ours' ? input : other]);
+    t.mock.timers.tick(1);
+    works.ingest([older === 'ours' ? other : input]);
+    const id = works.match(input)!, otherId = works.match(other)!;
+    const checked = { ...input, check: verified(waves.fields.doi) };
+    await assert.rejects(library.addFromBytes(pdf('DOI: ' + waves.fields.doi), checked), /shows neither/);
+    await library.addFromBytes(pdf(waves.fields.title + ' - Original Journal', 'DOI: 10.1234/correct'), checked);
+    works.ingest([{ ...input, fields: { ...input.fields, doi: '10.1234/correct' } }]);
+    assert.equal(works.pdf(id)?.source, 'agent');
+    assert.equal(works.pdf(otherId), null);
+  });
+}
 for (const change of ['none', 'ambiguous', 'details', 'identified', 'removed']) {
   for (const older of change === 'ambiguous' ? ['theirs'] : ['ours', 'theirs']) {
     test(`a verified DOI finds the PDF for the work with it and leaves both works alone (${change}, ${older} first)`, { timeout: 30_000 }, async t => {

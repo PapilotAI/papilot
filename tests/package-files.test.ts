@@ -4,12 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The npm package, the desktop app and the VS Code extension ship only the
-// paths package.json "files" lists. A server module outside them makes every
-// packaged backend fail to start, though a checkout runs fine.
+// npm always includes package.json alongside the paths in "files". A missing
+// server module also breaks startup in the desktop app and VS Code extension.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageFiles: string[] = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).files;
-const shipped = (file: string) => packageFiles.some(entry => file === entry || file.startsWith(`${entry}/`));
+const shipped = (file: string) => file === 'package.json' || packageFiles.some(entry => file === entry || file.startsWith(`${entry}/`));
 // Type-only imports vanish when tsx runs the server, so they need not ship.
 const specifiers = /(?:^|[\s;])(?:import|export)\s(?!type\s)[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)|^import\s*['"](\.{1,2}\/[^'"]+)['"]/gm;
 
