@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   filterCommandPaletteGroups,
   flattenSelectableItems,
@@ -24,6 +24,8 @@ export interface CommandPaletteProps {
   readonly rootGroups: readonly CommandPaletteGroup[];
   readonly searchOnlyGroups?: readonly CommandPaletteGroup[];
   readonly initialSubmenuValue?: string | null;
+  readonly projectSearch?: ReactNode;
+  readonly onSearchProject?: (query: string) => void;
   readonly compactViewport?: boolean;
   readonly onError?: (message: string) => void;
 }
@@ -47,6 +49,8 @@ export function CommandPalette({
   rootGroups,
   searchOnlyGroups,
   initialSubmenuValue,
+  projectSearch,
+  onSearchProject,
   compactViewport = false,
   onError,
 }: CommandPaletteProps) {
@@ -112,7 +116,6 @@ export function CommandPalette({
     if (open) {
       openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (!dialog.open) dialog.showModal();
-      inputRef.current?.focus();
     } else {
       if (dialog.open) dialog.close();
       restoreOpenerFocus();
@@ -206,6 +209,11 @@ export function CommandPalette({
     [selectableItems, resolvedActiveValue],
   );
 
+  const searching = Boolean(projectSearch);
+  useLayoutEffect(() => {
+    if (open && !searching) inputRef.current?.focus();
+  }, [open, searching]);
+
   const updateScrollFade = useCallback(() => {
     const el = listRef.current;
     if (!el) return;
@@ -226,7 +234,7 @@ export function CommandPalette({
     const observer = new ResizeObserver(updateScrollFade);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, displayedGroups.length, updateScrollFade]);
+  }, [open, searching, displayedGroups.length, updateScrollFade]);
 
   useLayoutEffect(() => {
     if (!open || !resolvedActiveValue || !keyboardNavRef.current) return;
@@ -352,14 +360,14 @@ export function CommandPalette({
       : t('Search commands, documents, and tasks…');
 
   const activeOptionId = resolvedActiveValue ? optionIdMap.get(resolvedActiveValue) : undefined;
-  const showBackHint = isInSubmenu && query === '';
+  const showBackHint = !searching && isInSubmenu && query === '';
 
   return (
     <dialog
       ref={dialogRef}
       className="command-palette-dialog"
       data-command-palette="true"
-      aria-label={t('Command palette')}
+      aria-label={projectSearch ? t('Search project files') : t('Command palette')}
       // Native light-dismiss in Chrome/Edge/Firefox; Safari uses the pointerdown/up fallback above.
       {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={event => {
@@ -370,7 +378,7 @@ export function CommandPalette({
         if (!dialogRef.current?.open && open) onClose();
       }}
     >
-      {open && (
+      {open && !searching && (
         <>
           <div className="command-palette-header">
             <div className="command-palette-start-addon">
@@ -404,6 +412,10 @@ export function CommandPalette({
               spellCheck={false}
               value={query}
               onChange={event => {
+                if (onSearchProject && !isInSubmenu && event.target.value.startsWith('%')) {
+                  onSearchProject(event.target.value.slice(1));
+                  return;
+                }
                 setQuery(event.target.value);
                 setActiveValue(null);
                 if (listRef.current) listRef.current.scrollTop = 0;
@@ -534,35 +546,37 @@ export function CommandPalette({
               </div>
             )}
           </div>
-
-          <div className="command-palette-footer">
-            <div className="command-palette-footer-hints">
-              <span className="command-palette-kbd-group">
-                <kbd className="command-palette-kbd" aria-hidden="true">
-                  <Icon name="arrowUp" size={12} />
-                </kbd>
-                <kbd className="command-palette-kbd" aria-hidden="true">
-                  <Icon name="arrowDown" size={12} />
-                </kbd>
-                <span className="command-palette-footer-hint-label">{t('Navigate')}</span>
-              </span>
-              <span className="command-palette-kbd-group">
-                <kbd className="command-palette-kbd">Enter</kbd>
-                <span className="command-palette-footer-hint-label">{t('Select')}</span>
-              </span>
-              {showBackHint && (
-                <span className="command-palette-kbd-group">
-                  <kbd className="command-palette-kbd">Backspace</kbd>
-                  <span className="command-palette-footer-hint-label">{t('Back')}</span>
-                </span>
-              )}
-              <span className="command-palette-kbd-group">
-                <kbd className="command-palette-kbd">Esc</kbd>
-                <span className="command-palette-footer-hint-label">{t('Close')}</span>
-              </span>
-            </div>
-          </div>
         </>
+      )}
+      {open && projectSearch}
+      {open && (
+        <div className="command-palette-footer">
+          <div className="command-palette-footer-hints">
+            <span className="command-palette-kbd-group">
+              <kbd className="command-palette-kbd" aria-hidden="true">
+                <Icon name="arrowUp" size={12} />
+              </kbd>
+              <kbd className="command-palette-kbd" aria-hidden="true">
+                <Icon name="arrowDown" size={12} />
+              </kbd>
+              <span className="command-palette-footer-hint-label">{t('Navigate')}</span>
+            </span>
+            <span className="command-palette-kbd-group">
+              <kbd className="command-palette-kbd">Enter</kbd>
+              <span className="command-palette-footer-hint-label">{t('Select')}</span>
+            </span>
+            {showBackHint && (
+              <span className="command-palette-kbd-group">
+                <kbd className="command-palette-kbd">Backspace</kbd>
+                <span className="command-palette-footer-hint-label">{t('Back')}</span>
+              </span>
+            )}
+            <span className="command-palette-kbd-group">
+              <kbd className="command-palette-kbd">Esc</kbd>
+              <span className="command-palette-footer-hint-label">{t('Close')}</span>
+            </span>
+          </div>
+        </div>
       )}
     </dialog>
   );

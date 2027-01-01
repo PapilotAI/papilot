@@ -44,6 +44,7 @@ export function savedIndexKey(file: string, source?: string) {
   if (stat) return `${source}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
 }
 export const TRACKED_FLAGS = ["ls-files", "-v", "-s", "-z"];
+const STAGED_DELETIONS = ["diff", "--cached", "--name-only", ...PATH_DIFF_OPTIONS, "--diff-filter=D", "-z"];
 // An unresolved path has stages 1–3. Adding its working copy to a private
 // index would silently resolve it with the conflict markers still present.
 function snapshotEntries(output: Buffer) {
@@ -586,6 +587,7 @@ export class Repo {
   snapshot(include: string[] = [], exclude: readonly string[] = []) {
     const head = this.rev("HEAD");
     const tracked = snapshotEntries(this.run(TRACKED_FLAGS));
+    const removed = new Set(this.run(STAGED_DELETIONS).toString().split("\0"));
     const key = !hidesWorktreeEdits(tracked) && canReuseStats(this.text(TRUST_CTIME), this.text(CHECK_STAT))
       ? snapshotKey(tracked, this.run(SNAPSHOT_ATTRIBUTES, { input: trackedPaths(tracked) }), this.run(SNAPSHOT_CONFIG))
       : undefined;
@@ -597,7 +599,7 @@ export class Repo {
         if (input) this.run(SEED_ENTRIES, { env, input });
         if (absent.length) this.run(SKIP_ABSENT, { env, input: absent.join("\0") + "\0" });
         this.run(["add", "--sparse", "-u"], { env });
-        const chosen = this.snapshotPaths(this.run(["ls-files", "--others", "--exclude-standard", "-z"], { env }), include, exclude);
+        const chosen = this.snapshotPaths(this.run(["ls-files", "--others", "--exclude-standard", "-z"], { env }), removed, include, exclude);
         if (chosen.length)
           this.run(["add", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
         if (deletedAttributes.length) this.run(REMOVE_ATTRIBUTES, { env, input: deletedAttributes.join("\0") + "\0" });
@@ -635,6 +637,7 @@ export class Repo {
   async snapshotTreeAsync(include: string[], exclude: readonly string[], mode: "cached" | "fresh" | "preview") {
     const head = await this.revAsync("HEAD");
     const tracked = await this.snapshotEntriesAsync();
+    const removed = new Set((await this.runAsync(STAGED_DELETIONS)).toString().split("\0"));
     const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-index-"));
     try {
       const index = path.join(folder, "index"), env = { ...process.env, GIT_INDEX_FILE: index };
@@ -644,7 +647,7 @@ export class Repo {
         if (input) await this.runAsync(SEED_ENTRIES, { env, input });
         if (absent.length) await this.runAsync(SKIP_ABSENT, { env, input: absent.join("\0") + "\0" });
         await this.runAsync(["add", "--sparse", "-u"], { env });
-        const chosen = this.snapshotPaths(await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }), include, exclude);
+        const chosen = this.snapshotPaths(await this.runAsync(["ls-files", "--others", "--exclude-standard", "-z"], { env }), removed, include, exclude);
         if (chosen.length)
           await this.runAsync(["add", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: chosen.join("\0") + "\0" });
         if (deletedAttributes.length) await this.runAsync(REMOVE_ATTRIBUTES, { env, input: deletedAttributes.join("\0") + "\0" });
@@ -674,8 +677,11 @@ export class Repo {
       await fs.promises.rm(folder, { recursive: true, force: true });
     }
   }
-  private snapshotPaths(untracked: Buffer, include: string[], exclude: readonly string[]) {
-    return untracked.toString().split("\0").filter((p) => p && within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)));
+  // Files still on disk after a staged deletion keep their working-tree
+  // contents unless Git now ignores them. Other new files follow include.
+  private snapshotPaths(untracked: Buffer, removed: ReadonlySet<string>, include: string[], exclude: readonly string[]) {
+    return untracked.toString().split("\0").filter((p) => p &&
+      (removed.has(p) || (within(p, include) && !exclude.some((suffix) => p.endsWith(suffix)))));
   }
   commitWith(
     parent: string,

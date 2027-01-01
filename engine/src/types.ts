@@ -134,6 +134,13 @@ export interface Round {
     sourceOnly?: true;
     /** The Markdown document the round changes, which has no PDF. */
     markdown?: string;
+    /** The ignored files of the author's folder its builds were compiled
+     *  with (see local-inputs.ts); absent in rounds from before, which had
+     *  none. Whatever is compared with the round's builds is compiled with
+     *  the same ones. */
+    locals?: LocalInput[];
+    /** Search paths for both versions, including missing local files. */
+    localLookups?: string[];
   };
   created: number;
   /** Whether its PDF comparison is rendered. A round is inserted first and
@@ -230,6 +237,10 @@ export interface Job {
   created: number;
   finished?: number;
 }
+/** A file Git ignores that a build read from the author's folder: its path
+ *  below the document's source folder, and its content (see
+ *  core/local-inputs.ts). */
+export interface LocalInput { path: string; hash: string }
 export interface BuildInfo {
   key: string;
   tree: string;
@@ -246,6 +257,9 @@ export interface BuildInfo {
   errors?: string[];
   /** Persistent auxiliary errors remained after refreshing this build's seed. */
   seedRetried?: boolean;
+  /** The local inputs the build was asked to compile with. Builds made
+   *  without any, or before there were local inputs, have none. */
+  locals?: LocalInput[];
 }
 // A running compilation: latexmk's current step, the TeX pass, and the
 // pages typeset in it against the last known page count.
@@ -573,6 +587,8 @@ export interface RoundDetail extends Omit<RenderedRound, "units"> {
   /** Compilation errors in the revised text, which still produced a PDF. */
   revisedErrors?: string[];
   sourceOnly?: true;
+  /** The files Git ignores that both versions were compiled with. */
+  locals?: LocalInput[];
   /** A Markdown document's text before and after the round, which its page renders. */
   markdown?: { file: string; before: string; after: string };
   /** The round's own comparison is still rendering, or failed. */

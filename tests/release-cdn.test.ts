@@ -110,7 +110,179 @@ test('the CDN keeps the three newest releases by version', { skip }, t => {
   const removed = (tag: string) => [`s3 rm ${bucket}/${tag}/desktop.json`, `s3 rm ${bucket}/${tag}/ --recursive`];
   assert.deepEqual(run('v0.18.0'), []);
   assert.deepEqual(run('v0.10.0', 'v0.18.0', 'v0.9.0'), []);
-  assert.deepEqual(run('v0.10.0', 'v0.17.2', 'v0.18.0', 'v0.8.1', 'v0.9.0', 'other'), [...removed('v0.8.1'), ...removed('v0.9.0')]);
+  assert.deepEqual(run('v0.10.0', 'v0.17.2', 'v0.18.0', 'v0.8.1', 'v0.9.0', 'other', 'latest'), [...removed('v0.8.1'), ...removed('v0.9.0')]);
+});
+
+test('the CDN updates latest/desktop.json from the highest retained valid release', { skip }, t => {
+  const pruneScript = stepScript('cdn.yml', 'publish', 'Keep the three newest releases');
+  const latestScript = stepScript('cdn.yml', 'publish', 'Update latest/desktop.json for the newest release');
+  const upload = `s3 cp candidate-latest.json ${bucket}/latest/desktop.json --cache-control public, max-age=300 --no-progress`;
+  const run = (options: {
+    tag: string;
+    folders: string[];
+    manifests: Record<string, { body?: string; error?: string }>;
+    latest?: { body?: string; error?: string };
+    withPrune?: boolean;
+  }) => {
+    const dir = temporary(t);
+    const stateFile = path.join(dir, 'state.json');
+    fs.writeFileSync(stateFile, JSON.stringify({
+      folders: options.folders,
+      manifests: options.manifests,
+      latest: options.latest ?? { error: 'fatal error: An error occurred (404) when calling the HeadObject operation: Not Found' },
+      uploadedLatest: null,
+    }));
+    const script = options.withPrune ? `${pruneScript}\n${latestScript}` : latestScript;
+    const result = bash(`
+      aws() {
+        node -e '
+          const fs = require("node:fs");
+          const [statePath, bucket, ...args] = process.argv.slice(1);
+          const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+          const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
+          if (args[1] === "ls") {
+            for (const folder of state.folders) console.log("                           PRE " + folder + "/");
+            process.exit(0);
+          }
+          if (args[1] === "rm") {
+            const target = args[2];
+            if (target.endsWith("/")) {
+              const tag = target.slice(bucket.length + 1, -1);
+              state.folders = state.folders.filter(f => f !== tag);
+              delete state.manifests[tag];
+              save();
+            }
+            process.exit(0);
+          }
+          if (args[1] === "cp" && args[2].startsWith(bucket + "/")) {
+            const rel = args[2].slice(bucket.length + 1);
+            const dest = args[3];
+            const entry = rel === "latest/desktop.json"
+              ? state.latest
+              : state.manifests[rel.split("/")[0]] || { error: "fatal error: An error occurred (404) when calling the HeadObject operation: Not Found" };
+            if (entry.error) {
+              console.error(entry.error);
+              process.exit(1);
+            }
+            fs.writeFileSync(dest, entry.body || "");
+            process.exit(0);
+          }
+          if (args[1] === "cp" && args[3] === bucket + "/latest/desktop.json") {
+            state.uploadedLatest = fs.readFileSync(args[2], "utf8");
+            save();
+            console.log(args.join(" "));
+            process.exit(0);
+          }
+          console.log(args.join(" "));
+        ' "$STATE_FILE" "$BUCKET" "$@"
+      }
+      ${script}`, dir, {
+      RUNNER_TEMP: dir,
+      GITHUB_STEP_SUMMARY: path.join(dir, 'summary'),
+      BUCKET: bucket,
+      PUBLIC_URL: publicUrl,
+      RELEASE_TAG: options.tag,
+      STATE_FILE: stateFile,
+    });
+    const finalState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    return {
+      status: result.status,
+      stdout: result.stdout.split('\n').filter(Boolean),
+      stderr: result.stderr,
+      uploadedLatest: finalState.uploadedLatest,
+    };
+  };
+
+  // First publish creates latest/desktop.json.
+  assert.deepEqual(
+    run({ tag: 'v0.18.0', folders: ['v0.18.0'], manifests: { 'v0.18.0': { body: '{"format":1,"version":"0.18.0"}' } } }),
+    { status: 0, stdout: [upload], stderr: '', uploadedLatest: '{"format":1,"version":"0.18.0"}' },
+  );
+  // Newer release advances latest (including numeric version comparison).
+  assert.deepEqual(
+    run({
+      tag: 'v0.10.0',
+      folders: ['v0.9.0', 'v0.10.0'],
+      manifests: { 'v0.9.0': { body: '{"format":1,"version":"0.9.0"}' }, 'v0.10.0': { body: '{"format":1,"version":"0.10.0"}' } },
+      latest: { body: '{"format":1,"version":"0.9.0"}' },
+    }),
+    { status: 0, stdout: [upload], stderr: '', uploadedLatest: '{"format":1,"version":"0.10.0"}' },
+  );
+  // Rerunning the newest release refreshes latest.
+  assert.deepEqual(
+    run({
+      tag: 'v0.18.0',
+      folders: ['v0.18.0'],
+      manifests: { 'v0.18.0': { body: '{"format":1,"version":"0.18.0"}' } },
+      latest: { body: '{"format":1,"version":"0.18.0"}' },
+    }),
+    { status: 0, stdout: [upload], stderr: '', uploadedLatest: '{"format":1,"version":"0.18.0"}' },
+  );
+  // Backfilling an older retained release when latest is already current does not write latest.
+  assert.deepEqual(
+    run({
+      tag: 'v0.17.2',
+      folders: ['v0.17.2', 'v0.18.0'],
+      manifests: { 'v0.17.2': { body: '{"format":1,"version":"0.17.2"}' }, 'v0.18.0': { body: '{"format":1,"version":"0.18.0"}' } },
+      latest: { body: '{"format":1,"version":"0.18.0"}' },
+    }),
+    { status: 0, stdout: [], stderr: '', uploadedLatest: null },
+  );
+  // Combined backfill + retention: backfilling v0.15.0 when latest is missing, malformed, or
+  // dangling to a removed/unretained v0.20.0 prunes v0.15.0 and repairs latest to v0.18.0.
+  for (const brokenLatest of [
+    { error: 'fatal error: An error occurred (404) when calling the HeadObject operation: Not Found' },
+    { body: 'not-json' },
+    { body: '{"format":2,"version":"0.18.0"}' },
+    { body: '{"format":1,"version":"0.20.0"}' },
+  ]) {
+    const combined = run({
+      tag: 'v0.15.0',
+      folders: ['v0.15.0', 'v0.16.0', 'v0.17.0', 'v0.18.0'],
+      manifests: {
+        'v0.15.0': { body: '{"format":1,"version":"0.15.0"}' },
+        'v0.16.0': { body: '{"format":1,"version":"0.16.0"}' },
+        'v0.17.0': { body: '{"format":1,"version":"0.17.0"}' },
+        'v0.18.0': { body: '{"format":1,"version":"0.18.0"}' },
+      },
+      latest: brokenLatest,
+      withPrune: true,
+    });
+    assert.deepEqual(combined, { status: 0, stdout: [upload], stderr: '', uploadedLatest: '{"format":1,"version":"0.18.0"}' });
+  }
+  // An incomplete or invalid-format newer folder is skipped in favor of the highest valid release.
+  assert.deepEqual(
+    run({
+      tag: 'v0.18.0',
+      folders: ['v0.18.0', 'v0.19.0', 'v0.20.0'],
+      manifests: {
+        'v0.18.0': { body: '{"format":1,"version":"0.18.0"}' },
+        'v0.19.0': { body: '{"format":2,"version":"0.19.0"}' },
+      },
+      latest: { body: '{"format":1,"version":"0.20.0"}' },
+    }),
+    { status: 0, stdout: [upload], stderr: '', uploadedLatest: '{"format":1,"version":"0.18.0"}' },
+  );
+  // Transient R2 read errors fail rather than downgrading or corrupting latest.
+  const transientLatest = run({
+    tag: 'v0.17.2',
+    folders: ['v0.17.2', 'v0.18.0'],
+    manifests: { 'v0.17.2': { body: '{"format":1,"version":"0.17.2"}' }, 'v0.18.0': { body: '{"format":1,"version":"0.18.0"}' } },
+    latest: { error: 'fatal error: An error occurred (503) when calling the GetObject operation: Slow Down' },
+  });
+  assert.equal(transientLatest.status, 1);
+  assert.equal(transientLatest.uploadedLatest, null);
+  const transientCandidate = run({
+    tag: 'v0.17.2',
+    folders: ['v0.17.2', 'v0.18.0'],
+    manifests: {
+      'v0.17.2': { body: '{"format":1,"version":"0.17.2"}' },
+      'v0.18.0': { error: 'fatal error: An error occurred (503) when calling the GetObject operation: Slow Down' },
+    },
+    latest: { body: '{"format":1,"version":"0.18.0"}' },
+  });
+  assert.equal(transientCandidate.status, 1);
+  assert.equal(transientCandidate.uploadedLatest, null);
 });
 
 test('the website links to the CDN only when it has the published release', { skip }, t => {

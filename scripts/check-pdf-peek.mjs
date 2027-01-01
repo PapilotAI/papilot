@@ -541,6 +541,11 @@ ${numeric ? '\\noindent\\cite{types}. \\cite{types} \\cite{types}\\par' : ''}
     await page.screenshot({ path: 'test-results/pdf-peek-wrapped.png' });
     const context = peek.getByRole('button', { name: /Context/ });
     const content = peek.locator('.pdf-peek-content');
+    await expect(context).toHaveAccessibleName('Page 5 Context');
+    const label = await context.locator('.pdf-peek-label').boundingBox();
+    const arrow = await context.locator('svg').boundingBox();
+    const gap = arrow.x - (label.x + label.width);
+    assert.ok(gap >= 0 && gap < arrow.width, 'the disclosure arrow sits next to the page number');
     const originalButton = await context.boundingBox();
     await expect(context).toHaveAttribute('aria-expanded', 'false');
     await context.click();
@@ -653,7 +658,10 @@ ${numeric ? '\\noindent\\cite{types}. \\cite{types} \\cite{types}\\par' : ''}
       assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= viewport.width && rect.y + rect.height <= viewport.height);
       await page.screenshot({ path: `test-results/pdf-peek-${options.theme || (options.fallback ? 'fallback' : 'mobile')}.png` });
       const context = peek.getByRole('button', { name: /Context/ });
-      await context.click();
+      if (options.hasTouch) {
+        await context.tap();
+        await page.waitForTimeout(400); // Stay open past the mouse-leave delay after lifting a finger.
+      } else await context.click();
       await expect(context).toHaveAttribute('aria-expanded', 'true');
       await expect.poll(() => peek.locator('canvas').evaluate(el => el.clientHeight)).toBeGreaterThan(rect.height);
       await peek.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)));

@@ -3,6 +3,7 @@ import path from "node:path";
 import { it, expect, vi } from "vitest";
 import { Builder } from "../../src/core/build.ts";
 import { loadProject, writeSettings } from "../../src/core/config.ts";
+import { manuscriptLocalInputs } from "../../src/core/local-build.ts";
 import { which } from "../../src/core/process.ts";
 import { PdfDocument } from "../../src/render/pdf.ts";
 import { Fixture } from "./helpers.ts";
@@ -111,7 +112,8 @@ it.skipIf(!tex).each(["manual", "comparison"])("a recovered %s full build supers
     f.write("paper/chapters/b.tex", `\\chapter{B}\nOriginal chapter b.\\input{${external.replaceAll("\\", "/")}}\n`);
     f.repo.run(["rm", "-q", "paper/sections/method.tex"]);
     f.repo.run(["add", "-A"]); f.repo.run(["commit", "-qm", "Book"]);
-    const app = f.app(), task = app.tasks.create("refresh", "Refresh", [], ["paper"], true), builder = new Builder(app.project, app.repo);
+    // The builder reviews and previews compile with.
+    const app = f.app(), task = app.tasks.create("refresh", "Refresh", [], ["paper"], true), builder = new Builder(app.project, app.repo, await manuscriptLocalInputs(app.repo, app.project));
     const clean = await builder.buildSeed(task.base);
     expect(clean.errors).toBeUndefined();
     const history = ["recent.json", "latest.json"].map(name => ({ file: path.join(builder.cache, name), bytes: fs.readFileSync(path.join(builder.cache, name)) }));
