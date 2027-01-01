@@ -650,12 +650,15 @@ test.each(["added", "modified", "merged"])("checkout conversions for %s Latin-1 
   repo.run(["fsck"]);
 });
 
+// Keep Git's CRLF bytes intact through Git for Windows' text-mode sed.
+const sed = process.platform === "win32" ? "sed -b" : "sed";
+
 test("checkout conversions use incoming attributes and the receiver's Git filters", async () => {
   const { app, repo, root, sync } = setup();
   const file = "paper/notes.tex";
   disk.write(".gitattributes", file + " ident text eol=crlf filter=notes\n");
-  disk.repo.run(["config", "filter.notes.clean", "sed 's/^Note: //'"]);
-  disk.repo.run(["config", "filter.notes.smudge", "sed 's/^/Note: /'"]);
+  disk.repo.run(["config", "filter.notes.clean", `${sed} 's/^Note: //'`]);
+  disk.repo.run(["config", "filter.notes.smudge", `${sed} 's/^/Note: /'`]);
   disk.write(file, "Note: $Id$\n");
   disk.repo.run(["add", ".gitattributes", file]);
   expect((await sync()).status).toBe("synced");
@@ -673,7 +676,7 @@ test.each(["\n", "\r\n"])("checkout conversions reject lossy filters before chan
   disk.repo.run(["commit", "-qam", "Assign filter"]);
   disk.repo.run(["config", "core.autocrlf", "true"]);
   const { app, repo, sync } = setup();
-  repo.run(["config", "filter.lossy.smudge", "sed s/incoming/lost/"]);
+  repo.run(["config", "filter.lossy.smudge", `${sed} s/incoming/lost/`]);
   const before = receiverState(app, repo);
   disk.write(METHOD, "incoming" + eol);
   await expect(sync()).rejects.toThrow(/checkout conversion/);

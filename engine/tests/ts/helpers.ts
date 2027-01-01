@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { App } from "../../src/server.ts";
 import { Repo } from "../../src/core/git.ts";
 import { diffUnits } from "../../src/core/changes.ts";
-import { now } from "../../src/core/files.ts";
+import { now, realPath } from "../../src/core/files.ts";
 import type { Task } from "../../src/types.ts";
 export const METHOD = "paper/sections/method.tex";
 /** Put a Node-backed test command on a fixture's PATH, including on Windows. */
@@ -39,7 +39,7 @@ ${lines("Method")}
 ${lines("Detail")}
 `;
 export class Fixture {
-  base = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-ts-"));
+  base = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "papilot-ts-")));
   root = path.join(this.base, "repo");
   repo: Repo;
   apps: App[] = [];
