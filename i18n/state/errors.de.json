@@ -344,6 +344,11 @@
     "textHash": "f0d8e6ca9839a6a27647a5f5501a2a64caa5d06dcd62d8724959c1a8679eb41a",
     "model": "manual-review"
   },
+  "Choose the PDF to share.": {
+    "revision": "caf7724c184622bbcec873f6ff8a84c14df675b50381db05789f649a9a2e5389",
+    "textHash": "e4c3a02d6d85f81d16a0c44008501619a4a180db3aceaa271c8fff5187ab832b",
+    "model": "gemini-4-neon-medium"
+  },
   "Choose the quick, polish or rigorous role.": {
     "revision": "aabc9147db3175e0b95d098d78d83678b5ddff369290c11d60f039eb167b6e8e",
     "textHash": "ea34588a174ceffd792c082a37a1c424924268adf1cac40c98d189a9cd76c2e7",
@@ -533,6 +538,11 @@
     "revision": "019d527c4fad399b7b9a1e84d5d7dd0dee20dd295210b1c7bf3e014c22e38f86",
     "textHash": "f7f05ae973fd3551f80d04fd7eec6207ba11b65c71740700474d40cf698104cf",
     "model": "gemini-4-argon-medium"
+  },
+  "Could not reach the share service. Check your connection.": {
+    "revision": "68445bf73b94369094cd34f54eba36416c251f77f1eb867347f09871f01d3354",
+    "textHash": "7c0ce28d24af46af51e50412bba3a9cdcc2dfbc64c2fa59597b90970b28a9fc5",
+    "model": "gemini-4-neon-medium"
   },
   "Could not reach the source website. Check the internet connection and try again.": {
     "revision": "663d6dccb8657b6d43559c2ee11ab703aef4d085115cf13632c28cbc0d0f447c",
@@ -738,6 +748,11 @@
     "revision": "69dcbbb964a58a4ab5551cb549d4692ae9a7a97c98bfac40323b521635f9a404",
     "textHash": "bbbf1385002a9cbca66ecf4ecb23eb701ddc76f029d820e5a55abdaa325c4b94",
     "model": "manual-review"
+  },
+  "Give the shared PDF a title.": {
+    "revision": "d64b1cf516845006ae229a8843f3f7373614e1afbcd2088fb493285f73bccbe7",
+    "textHash": "1937fde5c5eee91ade48f17253e90bdf3cd5fe0d5eaf2da0dc5438cea3c9ada3",
+    "model": "gemini-4-neon-medium"
   },
   "Group instructions must refer to selected PDF notes.": {
     "revision": "97db9cc7920c80232274308768aa44ad6fba9a26db27ee7365c908d39c40268e",
@@ -984,6 +999,11 @@
     "textHash": "769d1af38fc07f1d474d6cfabcccaaba5ecb3988a6f10104f5f511a785d75ffe",
     "model": "gemini-4-argon-medium"
   },
+  "Only compiled PDFs can be shared for review.": {
+    "revision": "8bf6f248848f0d6caf42757fe9b4dc124e68700e7e5334340261d63361ca4902",
+    "textHash": "1d9fa8ab56ca3c9e65253524ed1b0f76585e6fa177220344b06baa9f6f63c182",
+    "model": "gemini-4-neon-medium"
+  },
   "Only the model and its settings can be changed.": {
     "revision": "d1a4f4b593afecf61f6490fdf710123b82bde61ef2f1ad40ea5a991386f6a4d7",
     "textHash": "c70649ee35a8978fb3e9d0bdbb57dc392404274a0eea89a2629ac57aefd7a4fa",
@@ -1138,6 +1158,11 @@
     "revision": "de67fb5eea7c2688c38e1f0e108d72db311ab19958fb4620bde8733149317780",
     "textHash": "9be9f11349cd47cb0b77d264cf7ec820873e854db1079830811c988907c3a41a",
     "model": "codex"
+  },
+  "Papilot Connect is not available on this computer.": {
+    "revision": "89ce7cc9c1389847493c07c2d925ae6386c25a7769ad9f023437096af329e1ad",
+    "textHash": "5411b3ea40694ea6fdd16d4838ba761b6080aee491f093f61178a60e9117b8bc",
+    "model": "gemini-4-neon-medium"
   },
   "Papilot cannot read this folder.": {
     "revision": "c2ff2cbea591f887c579035a42a86a0a7d6b44d811cd7e658b3727f3d3449e82",
@@ -1468,6 +1493,26 @@
     "textHash": "8fd5e26fb6d69b99681d8cf9b2c84cb67dcc751a09fcea4c937e2b80700b2757",
     "model": "curated"
   },
+  "Share links can only be managed in Papilot on the computer that has the paper.": {
+    "revision": "1df3706b14f181d22f97abf21eb4e4bc1a1672cacde1a1458bf0858ee4507c96",
+    "textHash": "02b30d96b687a34b88d85ea596b61259b077133d0c80e5949c0baafa19e1a5dd",
+    "model": "gemini-4-neon-medium"
+  },
+  "Share links can only be managed in Papilot on this computer.": {
+    "revision": "15022e207805db0d4ec74baaca7a1058c1cb9295715005b44f817176b5773772",
+    "textHash": "3c8b6c34084516d380fc6b64a3075da17208637641b974d8e24ceaa3fe90c9c8",
+    "model": "gemini-4-neon-medium"
+  },
+  "Sharing has ended for this link. Create a new link to share this PDF.": {
+    "revision": "b82675c4f4a36f8c13a9a9d4c337c2dcc86e53952e60174d16c234da061ad645",
+    "textHash": "b03076d76d786e3cf65fc6873551c1b1ee7beba03d36e889fb30c683ab2f9c97",
+    "model": "gemini-4-neon-medium"
+  },
+  "Sharing has stopped for this link.": {
+    "revision": "7790613e128215e0c8e9bb90ad6921f45a794d18491f8c80cd38a01042e11119",
+    "textHash": "a6b58bdd9aa1617a5c6ba4882ddbc307aadbadba36b2877667054f7c4cfcf1a2",
+    "model": "gemini-4-neon-medium"
+  },
   "Sign in from a browser on the computer Papilot runs on.": {
     "revision": "94a263d6c67e992311bfb2b3dee92d94e2578cda10c229bf94c8a1d9f7fa43a3",
     "textHash": "b6015de9c0544581e361aaa1f9ec34c648698e37be6a4bb2b59fae8d32f9c8c9",
@@ -1488,6 +1533,11 @@
     "textHash": "2200b87a5a486b5fc238440cc652175a7a8d3209be282ced2a9f93e47634a5f1",
     "model": "gemini-4-argon-medium"
   },
+  "Sign in to Papilot Connect again to share.": {
+    "revision": "cfec4b27302b3c82414b5d04b9dbde1e7a631924eee2cf5e1d97c7db98684dd0",
+    "textHash": "78ac0fd2923c1721640224ca9eb0045a29560016835c35aa870268599175effa",
+    "model": "gemini-4-neon-medium"
+  },
   "Sign in to Papilot Connect first.": {
     "revision": "460fe7365575986af8cb380bda9876c2049301e44b2ccd4ffd5e39a5395d5236",
     "textHash": "540d19ac5cfa0dc4998c552e60f2e5056972c606db4370cd3a43bec440eb5d74",
@@ -1497,6 +1547,11 @@
     "revision": "b1a03731670fdf0b4f0b4667daa8f442508333fba176e035d0cb02adb0ee126d",
     "textHash": "c6e10abcb53676dd88a20be4f2fdad132eda81c5c043b8953b4bfb5e7c34a18b",
     "model": "manual"
+  },
+  "Sign in to Papilot Connect to share for review.": {
+    "revision": "e939d32c4e61090c4c1fcbf68e4263311d8854af5464b64ebab7f60053e28415",
+    "textHash": "b62e31d1f208ffef315aeabd2bb098c151d6b5639c43c4f920fb6d1dfde43695",
+    "model": "gemini-4-neon-medium"
   },
   "Sign in to Papilot Connect to sync settings.": {
     "revision": "b6506d5edc3ddd4ab7df4d8ee71ea40fc4593dbfa5c6cd09c7a77714bd44abb8",
@@ -1612,6 +1667,11 @@
     "textHash": "0373fcb841d325288db50135c9fa6ad82df1688e890f8863b6e9e13b4ff8ff92",
     "model": "gemini-4-argon-medium"
   },
+  "The PDF changed while it was uploading. Try again.": {
+    "revision": "44eff87b419f137c0541bd2055e62845ca523ae3535aca8f1cb670c258d02381",
+    "textHash": "2469a208e5c23a904741463aa9347a3b8309ee14667206b00cc9c66d685cfa36",
+    "model": "gemini-4-neon-medium"
+  },
   "The PDF copy for this review is unavailable. Start a new AI review.": {
     "revision": "353234b5336152f2fe4dc777dcb0ae0f3eb2eb5e050a135960ee95add4170d0c",
     "textHash": "4a8e6887d7f8f9f88047e28a0f14bfbca371162278c9fb40d8e79ef4b6e53d2d",
@@ -1622,10 +1682,25 @@
     "textHash": "13cebb510a4cd79d55ffde0bbea8ac96219978555c7c3476cca5a52dbf711d53",
     "model": "gemini-4-argon-medium"
   },
+  "The PDF of this link is no longer available. Create a new link.": {
+    "revision": "fa84386d6b8fbe27ef7645dae28241aacca2008babfa7612f2e38f266b368ed7",
+    "textHash": "13e384769e9ed9e165b0ed5c7433411f4a3e508a81ed650e59126dcefc128128",
+    "model": "gemini-4-neon-medium"
+  },
+  "The PDF shown has changed. Check it, then share it.": {
+    "revision": "e68fb92e66bd46204eeb16a1ca5f9f4c8271440639a1800d81c59b78aea70f4a",
+    "textHash": "c930a85c0f99de8c96606cf2c0e54c75babf66f04b9d3bed7feaa7771ea217c3",
+    "model": "gemini-4-neon-medium"
+  },
   "The PDF snapshot for this review is unavailable. Start a new AI review.": {
     "revision": "20bc036266cf5e393680fcdebbad8d4115a0743dd5f515904b8a89a7e1748646",
     "textHash": "8ea9cf8293a6ac1ed4736a4a3afc74c0ade476a0584acbd4576a4fc96484b2b0",
     "model": "gemini-4-argon-medium"
+  },
+  "The PDF to share is no longer available. Recompile and try again.": {
+    "revision": "2bc70c7f9ae98331121f17749853957bf006f29ff940b8a7b3866e5feded2a2c",
+    "textHash": "e63f3368200763b324bf862fabbd6db73f31d36ca0bcf04d325b66ef4ea4dbd3",
+    "model": "gemini-4-neon-medium"
   },
   "The Pi session file is missing. Restart this task to begin a new conversation.": {
     "revision": "01bf3412877eb108545d821b21d9ccd24669422e49b2e6e7169c59b00afb8883",
@@ -1707,10 +1782,20 @@
     "textHash": "679439a284757e838c504cd0599c985ae4f99afb9254028a16233ce5a8577703",
     "model": "gpt-6.2-astra"
   },
+  "The file to share is not a PDF.": {
+    "revision": "82891061fbeb8165abdff5a0e3b291090428cd67d9d42769b30d5485cb3ece4d",
+    "textHash": "f7aeac0e8c085e1a08e4b800d0cd06fd3238cb31ee375a1bc2bc857d8decb1f7",
+    "model": "gemini-4-neon-medium"
+  },
   "The independent audit returned incomplete outcomes. Retry the audit.": {
     "revision": "6e5627d947e8b97c96b2915d3d9c57803a7b63147f9415e47a2068393343c601",
     "textHash": "a7a41278037b7d4b8258d3221b372a4d2e62c19968f492a7e35c2a254a967867",
     "model": "codex"
+  },
+  "The last update of this link has not finished uploading. Retry that upload first.": {
+    "revision": "27609352cc449bdb3d742ebb8b29c896271f853cc63b8536d633115df7927bbb",
+    "textHash": "fd83f500c6094bae313d62521972339b0d63ccb108a4192c90238cf1e288d58e",
+    "model": "gemini-4-neon-medium"
   },
   "The manuscript changed during the audit. Audit again.": {
     "revision": "d9444c4f525dac9cd7dc06b2b8e25b2a6c15ba44bdc478022978cb6f963aa3c8",
@@ -1751,6 +1836,11 @@
     "revision": "e1ce70eb0c15c1c511ae4ba64b6b3f9268d4254c2bf0debb66a9adc490a17305",
     "textHash": "f01771ea64d5b133e2e1aee7f04a36c8926694fc19d001fe9552c990bb7ea034",
     "model": "gemini-4-argon-medium"
+  },
+  "The paper did not compile. Fix the errors, then share it.": {
+    "revision": "bf1544086274429bbf716807658bf46efbf392bfeaa7bbc609ed1c0820b06c2e",
+    "textHash": "4f5aa87902a9e34644c965acf5af05b4e6569833fbbdc5cd80f73c69eb66a5c5",
+    "model": "gemini-4-neon-medium"
   },
   "The paper folder is missing. Syncing resumes when it is back.": {
     "revision": "ad5291eaf264dfb7e224cb4d84de5a4e2990a1603fcc70ddb35e7ef31b5f2f12",
@@ -1861,6 +1951,31 @@
     "revision": "2a6af99adfea8d7fbe911f5df8d2229dcff53062fc41130bdafdab73bf63163e",
     "textHash": "81a16b64be8ec2c7709c940e2146b4d416064e05b2f87d92edbe8489db6cd949",
     "model": "gemini-4-argon-medium"
+  },
+  "The share service answered with an unexpected address.": {
+    "revision": "4e8d98e44bf5297c88bb6d9d5deb689d42a272954dfba001152eeb4267801dc9",
+    "textHash": "ca6a7fdf0c7a1175aabc9cf39f18f86863572208d0debdecdb95803703d2e2e9",
+    "model": "gemini-4-neon-medium"
+  },
+  "The share service answered with something unexpected.": {
+    "revision": "878e0050ff7e7694bac3dfdcfae9c397d807c50d970ccbf7069b37b3975c3204",
+    "textHash": "53db7c2b2d55db3b246af38ee1c9d6dfbdb9ccc75319dc746ff1eab0a566c9a9",
+    "model": "gemini-4-neon-medium"
+  },
+  "The share service did not answer in time.": {
+    "revision": "b71033048de39ddf02c1ce99d7e6fdf68ef3d4bd20360bd5105e4c1a148d1753",
+    "textHash": "544b7111b6ae99af27df6a9038beb8b971b7eb89e8be8e51adf781aaf9823dbb",
+    "model": "gemini-4-neon-medium"
+  },
+  "The share service failed. Try again later.": {
+    "revision": "e5e0a42c2b51389838e733cb0f29416fed48f57bf4cc8bdda81be5e8fec13fc9",
+    "textHash": "9dd198d4cb8fc6a74710f164d16986f1bba645552c3b048b494d3e96b0d5a24b",
+    "model": "gemini-4-neon-medium"
+  },
+  "The share service is busy. Try again in a minute.": {
+    "revision": "284f4d596684f04fb4a8ce1e58e5b204e28f131a98a59f2eaeff07fb1824cc9a",
+    "textHash": "260391e63cddbb0a8c03f82d31e6e640666410e16900742f202619c65f39920d",
+    "model": "gemini-4-neon-medium"
   },
   "The source archive contains the same file twice.": {
     "revision": "ea735789da0c7266c22a0c7e08eb93d9e70c3afc71b7218a8059fa14b99a522b",
@@ -2017,6 +2132,11 @@
     "textHash": "321b7e51cb6001710a21df6187fcc4d88b1821a897c1e93c08edb6f8cb088889",
     "model": "manual"
   },
+  "This PDF has no pages to share.": {
+    "revision": "eaa9d245af704d8965c23e814a9ca759363a7e4b512be3ef9e84cbb046e6ab35",
+    "textHash": "f33a5cdaee9bef713f49cf231691427b4696284a5cbf9818e27a3ce8af99afa2",
+    "model": "gemini-4-neon-medium"
+  },
   "This PDF has no selectable text to review.": {
     "revision": "8f5c414c7698db67e3987a934fa91e7dfd36ce4d02f78341a78ed569dd9fab72",
     "textHash": "f5dbf2ab0d9b6520f2a5b07a4b8f7eaf7e4dbc8c5a53c921b0739e442581ff1c",
@@ -2031,6 +2151,11 @@
     "revision": "4e6510c32a80f59885df9c4364f28408f60a80abba43ebc61caf41c21615bc28",
     "textHash": "08a17c25c875f1a1e2058d47bc733cad06b9c17327f98d80fee00da9ccda382b",
     "model": "gemini-4-argon-medium"
+  },
+  "This PDF is too large to share (the limit is 95 MB).": {
+    "revision": "ba34a64dc34cf4c52ecb7a850a1e9fea592a3a663f495292d6c824b61f3967ee",
+    "textHash": "7d867a5ab3fadc8bd8e5660763f6bb5f8d9aa483dd787e4ff6684d5d93978fde",
+    "model": "gemini-4-neon-medium"
   },
   "This Papilot instance manages a single paper.": {
     "revision": "5071fc0a334ba42fd9bd330114b35de4e33c35b0e045df7efb606eda1d32cb2c",
@@ -2156,10 +2281,25 @@
     "textHash": "9124a958e6e5f3daa69be379d51c6c5a79d063973db4cc474bb129ee02238777",
     "model": "gemini-4-argon-medium"
   },
+  "This link already has another PDF as that version. Create a new link.": {
+    "revision": "2941057fba0cd46dd501adc847aa32103887e50232c3c2c5e4d1b9f354507f9a",
+    "textHash": "b864bd6ec24e85e5e3de5197947197b2e0119563262242697b24e3acceb0bc5c",
+    "model": "gemini-4-neon-medium"
+  },
+  "This link already shares this PDF.": {
+    "revision": "9305f07e80b6348793a07471c4d54c49da7bde80675f684e7ea894f29517f368",
+    "textHash": "166395e7deb2a11e6ab39773d9778280987e43081a871361f6d04d2590870034",
+    "model": "gemini-4-neon-medium"
+  },
   "This link returned a web page or PDF, not LaTeX source. Use an arXiv paper link, an Overleaf sharing link, or a source archive download.": {
     "revision": "099998c1f56ac3df069548e4fa2441d5c318cf221e8a8aa1b4b1d443c0622f8e",
     "textHash": "e2f3d23f7938a73929998fd9e0c2ad9e98771c47cb0f0e53e44f3c617d8e9d48",
     "model": "codex"
+  },
+  "This link shares another document of this paper.": {
+    "revision": "8601d670763a67edd35c4138f0f39cb831290ed7aaae39ed53c209251a814c7e",
+    "textHash": "354863b3f4045370ce8c9adaa3962d8ddecfb03dd045ec4d0cca188950f23f87",
+    "model": "gemini-4-neon-medium"
   },
   "This manuscript compiles to a PDF.": {
     "revision": "9e555a7215172191609363f93f29da84039924cf3833b9d4b6f25febffc48c79",
@@ -2310,6 +2450,21 @@
     "revision": "ffa7aa765f31cdb53cc76d17ed01a79add8649e8630fa06bbc20de0b11e8a02c",
     "textHash": "43ed6c343b0ec42d0260832bcffb6e8b52c45c7467d287a2c0334daef92c0263",
     "model": "gemini-4-argon-medium"
+  },
+  "This share link has expired.": {
+    "revision": "4400c5cffa5fd1d085cf35e2766e1fc703a3cbfcc786825b5d59bad08064f9d3",
+    "textHash": "847e9f9cd23e901c83b03c4fc9710ba981774f138331314149a34f2833d4cae8",
+    "model": "gemini-4-neon-medium"
+  },
+  "This share link was not found.": {
+    "revision": "39ca7280f36531751835197061565df92524936bafdffd6559a0bf3b8b4914b2",
+    "textHash": "d75189cad56fe6c0efeaa9c72affb517fc448afc03996a084588d27ae73c13c5",
+    "model": "gemini-4-neon-medium"
+  },
+  "This share no longer exists.": {
+    "revision": "8753ce8f66cf9c91ecd135f4a7250a24a060a279ff0bcaa6abfab639b9a129a8",
+    "textHash": "27f485c41a428874824cdbf0371b3a4121600ae30abd1364eaeafb2d56f25001",
+    "model": "gemini-4-neon-medium"
   },
   "This source file is too large for live preview.": {
     "revision": "4106878f2404aceb07caac8625b8f3398aebfc4b70be2bd2ddd28a0b02cefaf6",
@@ -2506,6 +2661,11 @@
     "textHash": "2869f89111a442f87cb50d7a443790156978f123f597bac002b1a6991aa570bc",
     "model": "gemini-4-argon-medium"
   },
+  "Wait for the PDF to finish compiling, then share it.": {
+    "revision": "faa403b57012a3477ad3088df65a57050f1391d5346dfc2b9f2562c1f12a9041",
+    "textHash": "46e1a920afa5eb96e523b4a1ac1e8943a367cfa4bdc6eb37c455d6a7349e7a6a",
+    "model": "gemini-4-neon-medium"
+  },
   "Wait for the current Git operation before sending more instructions.": {
     "revision": "e959dfbc77cf154db2dd33382d904775bc2b42dac5c0d3b9cf36dab8e3e5c00c",
     "textHash": "85c068a3ef5784e5ff8616f583c618b2da41e99293f2a6213a43bf822c60e78a",
@@ -2570,6 +2730,16 @@
     "revision": "a1ccf50400d5f5078f072dec819d6da62a5f29acb5d61bea491c4423f3bd33ef",
     "textHash": "31953c1a752bef299f73166b20e7cfd54c7716b3e0ec780803821d7a623613f9",
     "model": "gemini-4-argon-medium"
+  },
+  "You cannot create a share while your Papilot Connect account is pending deletion.": {
+    "revision": "2fca41d370ef8f330569cbcfda5d6259f59ce41ace141373c2333ca8240152db",
+    "textHash": "384886cd980a4aab8261b9b26a6c1dfbed3f71b6d21ca828caf817d62ea819b2",
+    "model": "gemini-4-neon-medium"
+  },
+  "Your shared PDFs have reached the storage limit (1 GB). Stop sharing links you no longer need: their PDFs are deleted 30 days after a link ends.": {
+    "revision": "835152e6c5603561878035b1d07c316839a24304ccaaa291000d191ed492b1e6",
+    "textHash": "105637ea0a2be14c147ca80574c5b0a5e890e09bdd9d65280e04d54242e68d64",
+    "model": "gemini-4-neon-medium"
   },
   "ZCode CLI could not be run. Install ZCode CLI 0.18.0 or newer, then select Reconnect.": {
     "revision": "3e0a6f508820017251c3173520b649fe0ba3b498666f0828a57f1b9c8201d7b9",

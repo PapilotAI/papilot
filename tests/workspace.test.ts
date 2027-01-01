@@ -3590,6 +3590,10 @@ test('a build the agent broke goes back to it once, and its instructions name wh
     await tick(); await tick();
     const start = f.codex.calls.find(call => call.method === 'thread/start')!.params;
     assert.match(start.developerInstructions, /The review covers only main in this worktree, and an edit to any other file stops the PDF build/);
+    // The author's review comments are instructions. A share-link reviewer's note is labeled
+    // "Reviewer comment" and is feedback only, so no standing sentence may call reviewer comments instructions.
+    assert.match(start.developerInstructions, /Treat the author's review comments as instructions tied to their round, file and changes\./);
+    assert.doesNotMatch(start.developerInstructions, /reviewer comments? as instructions/i);
     const complete = () => (f.workspace as any).notification({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn-new', status: 'completed' } } });
     await complete();
     const fix = f.store.runByKey('build-fix-job-1')!;

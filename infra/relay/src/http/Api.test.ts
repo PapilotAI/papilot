@@ -46,6 +46,12 @@ import * as HostRequests from "../environments/HostRequests.ts";
 import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
 import * as ActivitySync from "../accounts/ActivitySync.ts";
 import * as AccountDeletion from "../accounts/AccountDeletion.ts";
+import { sql } from "drizzle-orm";
+import { makePgliteRelayDb } from "../persistence/pgliteTestDb.ts";
+import { pgliteTransaction } from "../persistence/pglite.ts";
+import { relayAccountDeletions } from "../persistence/schema.ts";
+import { accounts, ShareAccounts } from "../shares/accounts.ts";
+import { SHARE_LIMITS } from "../../../../src/share-contract.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
@@ -79,6 +85,7 @@ describe("client compatibility", () => {
     devices: ReadonlyArray<RelayClientDeviceRecord>,
     override: number | null,
     unlink = layerRelayUnlinkTest(),
+    shares = Layer.mock(ShareAccounts, {}),
   ) => {
     const layerHandlers = RelayHttpApi.layerClientApi.pipe(
       HttpRouter.provideRequest(unlink),
@@ -100,6 +107,7 @@ describe("client compatibility", () => {
             getOverride: () => Effect.succeed(override),
           }),
           Layer.mock(HostRequests.HostRequests, {}),
+          shares,
           Layer.mock(SettingsSync.SettingsSync, {}),
           Layer.mock(ActivitySync.ActivitySync, {}),
           Layer.mock(AccountDeletion.AccountDeletion, {}),
@@ -128,6 +136,84 @@ describe("client compatibility", () => {
       (app) => Effect.promise(() => app.dispose()),
     );
   };
+
+  it.effect(
+    "creates account shares and refuses invalid input, the quota and accounts pending deletion",
+    () =>
+      Effect.gen(function* () {
+        const { db } = yield* makePgliteRelayDb;
+        const service = accounts(pgliteTransaction(db), "https://share.papilot.ai");
+        const app = yield* clientApp([], null, undefined, Layer.succeed(ShareAccounts, service));
+        const send = (method: string, status: number, path = "", body = '{"title":"Paper"}') =>
+          Effect.promise(async () => {
+            const response = await app.handler(
+              new Request("https://relay.example.test/v1/client/shares" + path, {
+                method,
+                headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+                ...(method === "POST" ? { body } : {}),
+              }),
+            );
+            const result = await response.text();
+            expect(response.status, result).toBe(status);
+            return result ? JSON.parse(result) : null;
+          });
+        const created = yield* send("POST", 201);
+        expect(created).toEqual({
+          shareId: expect.stringMatching(/^shr_[a-z2-7]{20}$/),
+          authorKey: expect.stringMatching(/^[\w-]{43}$/),
+          shareOrigin: "https://share.papilot.ai",
+          linkUrl: expect.stringMatching(/^https:\/\/share\.papilot\.ai\/#[\w-]{22}$/),
+          expiresAt: expect.any(String),
+        });
+        const days = (Date.parse(created.expiresAt) - Date.now()) / 86_400_000;
+        expect(Math.round(days)).toBe(30);
+        // Listing and stopping an account's shares is not part of Relay.
+        yield* send("GET", 404);
+        yield* send("DELETE", 404, "/" + created.shareId);
+        yield* send("POST", 413, "", " ".repeat(65537));
+        yield* send("POST", 413, "", JSON.stringify({ title: "a".repeat(201) }));
+        yield* send("POST", 413, "", JSON.stringify({ title: "a", authorName: "a".repeat(121) }));
+        for (const expiresInDays of [0, 91])
+          yield* send("POST", 400, "", JSON.stringify({ title: "a", expiresInDays }));
+        const { storedBytesPerAccount, pdfBytes } = SHARE_LIMITS;
+        // `rows` shares, each with a first version of `bytes`, or with none.
+        const add = (name: string, rows: number, bytes: number | null, state: string, ends: string) =>
+          Effect.promise(async () => {
+            await db.execute(sql`insert into relay_shares
+        (id, owner_user_id, title, status, link_token_hash, author_key_hash, expires_at, purge_after)
+        select ${name}||i, 'user-1', 'x', ${state}, ${name}||i, 'y', now() + ${ends}::interval, now() + '60 days'
+        from generate_series(1, ${rows}::int) i`);
+            if (bytes !== null)
+              await db.execute(sql`insert into relay_share_versions
+        (share_id, version, object_key, byte_size, sha256, page_count)
+        select ${name}||i, 1, ${name}||i, ${bytes}::bigint, repeat('0', 64), 1
+        from generate_series(1, ${rows}::int) i`);
+          });
+        // The number of links does not matter, nor do ended ones that never got a PDF.
+        yield* add("small", 500, 1000, "active", "1 day");
+        yield* add("revoked", 100, null, "revoked", "1 day");
+        yield* add("expired", 100, null, "active", "-1 day");
+        yield* send("POST", 201);
+        // An ended share's PDF counts until it is purged, and so does every version of a share,
+        // not only its first. These leave room for exactly one more link.
+        const room = storedBytesPerAccount - 500 * 1000 - 4 * pdfBytes;
+        yield* add("ended", 1, room, "revoked", "1 day");
+        yield* Effect.promise(() =>
+          db.execute(sql`insert into relay_share_versions
+        (share_id, version, object_key, byte_size, sha256, page_count)
+        values ('small1', 2, 'small1-2', ${pdfBytes}::bigint, repeat('1', 64), 1)`),
+        );
+        yield* send("POST", 201);
+        expect((yield* send("POST", 429)).code).toBe("quota_exceeded");
+        yield* Effect.promise(() =>
+          db
+            .insert(relayAccountDeletions)
+            .values({ userId: "user-1", requestedAt: new Date().toISOString() }),
+        );
+        expect((yield* send("POST", 409)).code).toBe("account_pending_deletion");
+      }).pipe(Effect.scoped),
+    20000,
+  );
 
   it.effect("reports the host limit to clients that still assume three by default", () =>
     Effect.gen(function* () {
@@ -284,6 +370,7 @@ describe("Cloudflare rate-limit retry hint", () => {
           Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
           Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
           Layer.mock(HostRequests.HostRequests, {}),
+          Layer.mock(ShareAccounts, {}),
           Layer.mock(SettingsSync.SettingsSync, {}),
           Layer.mock(ActivitySync.ActivitySync, {}),
           Layer.mock(AccountDeletion.AccountDeletion, {}),
@@ -517,6 +604,7 @@ describe("relay client authentication", () => {
             Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
             Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
             Layer.mock(HostRequests.HostRequests, {}),
+            Layer.mock(ShareAccounts, {}),
             Layer.mock(SettingsSync.SettingsSync, {}),
             Layer.mock(ActivitySync.ActivitySync, {}),
             Layer.mock(AccountDeletion.AccountDeletion, {

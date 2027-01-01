@@ -60,6 +60,28 @@ export const clerkAllowedOAuthClientIdsConfig = Config.String(
   ),
 );
 
+/** Where Clerk serves an instance's Frontend API and OAuth endpoints. The publishable key names it. */
+export function clerkFrontendApiOrigin(publishableKey: string): string {
+  const parts = publishableKey.trim().split("_");
+  const encoded = parts.slice(2).join("_");
+  if (!encoded) throw new Error("Invalid Clerk publishable key.");
+  const decoded = atob(encoded).replace(/\$+$/, "").trim();
+  if (!decoded) throw new Error("Invalid Clerk publishable key host.");
+  return decoded.startsWith("http://") || decoded.startsWith("https://")
+    ? decoded.replace(/\/+$/, "")
+    : `https://${decoded}`;
+}
+
+/**
+ * The OAuth client of the share viewer: a public Clerk OAuth application of its
+ * own, never one of `CLERK_ALLOWED_OAUTH_CLIENT_IDS`. Unset, reviewers are not
+ * offered sign-in.
+ */
+export const shareOAuthClientIdConfig = Config.String("SHARE_OAUTH_CLIENT_ID").pipe(
+  Config.withDefault(""),
+  Config.map((value) => value.trim()),
+);
+
 export const managedEndpointCleanupConcurrencyConfig = Config.String(
   RELAY_TUNNEL_CLEANUP_CONCURRENCY,
 ).pipe(

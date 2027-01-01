@@ -65,6 +65,10 @@ import {
   RelayAccountActionError,
   type RelayAccountProfile,
   type RelayAccountProfileUpdateRequest,
+  RelayAccountPendingDeletionError,
+  RelayShareQuotaError,
+  RelayShareSizeError,
+  RelayShareInputError,
   RelaySettingsSyncConflictError,
   RelaySettingsSyncTooLargeError,
   RelayActivitySyncConflictError,
@@ -98,6 +102,8 @@ import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublis
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 import * as ActivitySync from "../accounts/ActivitySync.ts";
 import * as AccountDeletion from "../accounts/AccountDeletion.ts";
+import { AccountPendingDeletion, ShareAccounts } from "../shares/accounts.ts";
+import { Failure } from "../shares/core.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import { withSpanAttributes } from "../observability.ts";
@@ -1114,6 +1120,7 @@ export const layerClientApi = HttpApiBuilder.group(
     const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
     const tunnelLimits = yield* ManagedTunnelLimits.ManagedTunnelLimits;
     const hostRequests = yield* HostRequests.HostRequests;
+    const shares = yield* ShareAccounts;
     const settingsSync = yield* SettingsSync.SettingsSync;
     const activitySync = yield* ActivitySync.ActivitySync;
     const accountDeletion = yield* AccountDeletion.AccountDeletion;
@@ -1309,6 +1316,35 @@ export const layerClientApi = HttpApiBuilder.group(
             .unlink({ userId })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
           return { ok: true };
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handleRaw(
+        "createShare",
+        Effect.fn("relay.api.client.createShare")(function* ({ request }) {
+          yield* appendRelayCredentialResponseHeaders;
+          const { userId } = yield* RelayClientPrincipal;
+          const web = yield* HttpServerRequest.toWeb(request).pipe(Effect.orDie);
+          return yield* shares.create(userId, web).pipe(
+            Effect.catch(
+              Effect.fnUntraced(function* (error) {
+                const traceId = yield* currentTraceId;
+                if (error instanceof AccountPendingDeletion)
+                  return yield* new RelayAccountPendingDeletionError({
+                    code: "account_pending_deletion",
+                    traceId,
+                  });
+                if (!(error instanceof Failure))
+                  return yield* relayInternalErrorResponse("persistence_failed");
+                const { code } = error;
+                if (code === "quota_exceeded")
+                  return yield* new RelayShareQuotaError({ code, traceId });
+                if (code === "too_large") return yield* new RelayShareSizeError({ code, traceId });
+                if (code === "invalid_request")
+                  return yield* new RelayShareInputError({ code, traceId });
+                return yield* relayInternalErrorResponse("persistence_failed");
+              }),
+            ),
+          );
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
@@ -2443,17 +2479,6 @@ function extractClerkErrorDetail(cause: unknown): string | null {
   return null;
 }
 
-function decodeClerkFrontendApiOrigin(publishableKey: string): string {
-  const parts = publishableKey.trim().split("_");
-  const encoded = parts.slice(2).join("_");
-  if (!encoded) throw new Error("Invalid Clerk publishable key.");
-  const decoded = atob(encoded).replace(/\$+$/, "").trim();
-  if (!decoded) throw new Error("Invalid Clerk publishable key host.");
-  return decoded.startsWith("http://") || decoded.startsWith("https://")
-    ? decoded.replace(/\/+$/, "")
-    : `https://${decoded}`;
-}
-
 async function clerkFapiPost(
   fapiOrigin: string,
   path: string,
@@ -2508,7 +2533,7 @@ async function withClerkNativeFapiSession<T>(
     secretKey: Redacted.value(config.clerkSecretKey),
     publishableKey: config.clerkPublishableKey,
   });
-  const fapiOrigin = decodeClerkFrontendApiOrigin(config.clerkPublishableKey);
+  const fapiOrigin = RelayConfiguration.clerkFrontendApiOrigin(config.clerkPublishableKey);
   const signInToken = await client.signInTokens.createSignInToken({
     userId,
     expiresInSeconds: 120,

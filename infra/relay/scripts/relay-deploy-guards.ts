@@ -130,6 +130,8 @@ export const RELAY_EFFECTIVE_ENV_KEYS: ReadonlyArray<string> = [
   "RELAY_TUNNEL_CLEANUP_MODE",
   "RELAY_LEGACY_TUNNEL_CLEANUP_MODE",
   "RELAY_LEGACY_TUNNEL_GRACE_MINUTES",
+  "CLERK_ALLOWED_OAUTH_CLIENT_IDS",
+  "SHARE_OAUTH_CLIENT_ID",
   "APNS_ENABLED",
   ...REQUIRED_APNS_ENV,
   "GITHUB_ACTIONS",
@@ -352,6 +354,18 @@ export function validateRelayDeployConfig(
   if (legacyGrace.length > 0 && !POSITIVE_INT_PATTERN.test(legacyGrace)) {
     errors.push(
       `Invalid RELAY_LEGACY_TUNNEL_GRACE_MINUTES for ${stage}: expected a positive integer, got ${JSON.stringify(legacyGrace)}`,
+    );
+  }
+
+  // Relay accepts OAuth tokens of the clients it lists. The share viewer signs
+  // reviewers in through a public client, whose tokens must open nothing there.
+  const shareClientId = trimmed(env, "SHARE_OAUTH_CLIENT_ID");
+  const relayClientIds = trimmed(env, "CLERK_ALLOWED_OAUTH_CLIENT_IDS")
+    .split(",")
+    .map((entry) => entry.trim());
+  if (shareClientId.length > 0 && relayClientIds.includes(shareClientId)) {
+    errors.push(
+      `Invalid SHARE_OAUTH_CLIENT_ID for ${stage}: ${JSON.stringify(shareClientId)} is also in CLERK_ALLOWED_OAUTH_CLIENT_IDS. The share viewer needs a Clerk OAuth application of its own.`,
     );
   }
 
