@@ -29,6 +29,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 - Scrolling up in the chat, however little, now stops it from following new messages until you scroll back to the end or click **Latest messages**. Scrolling within command output keeps the chat in its current state. Bouncing against the bottom edge in Safari keeps the chat following new messages. Resizing the chat keeps the line you are reading in place.
 - Questions from Claude that accept several answers no longer take just one. Papilot rejects duplicate question IDs or prompts before asking you to answer. Repeated option labels appear once and send one answer. ACP permission choices appear as plain text so Markdown cannot make different choices look identical. Answered questions no longer prevent completed turns from folding when Claude omits the tool result. Failed questions keep their status even if Claude sends the question details late. When Claude marks a question private, Papilot hides the answer even if the questions changed order or you already replied. The chat also hides failed tool targets, including file paths, and error details throughout that turn, even when Claude stops mid-reply. Errors under a new message ID no longer leave replies streaming, and replaying an earlier reply no longer duplicates it during a retry.
 - Collaboration shows failed candidates below the dispatch card even when another candidate wins the race.
+- Fix the **Changes** tab in VS Code sometimes getting stuck on **Loading…** when you open it.
 
 ### Changed
 

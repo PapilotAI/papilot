@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { InactiveTaskError } from '../../src/web/composer.ts';
 import { OPEN_RESOURCE_COMMAND } from '../src/commands.ts';
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
@@ -13,13 +13,18 @@ export class HostResponseError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-const listeners = new Set<(state: any) => void>();
+const listeners = new Set<() => void>();
 let current: any, staleSelection = false;
+const getSnapshot = () => current;
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
 window.addEventListener('message', event => {
   // VS Code supplies this channel; no iframe or arbitrary Window is a peer.
   const message = event.data;
   if (!message || typeof message !== 'object') return;
-  if (message.type === 'state') { current = message; staleSelection = false; for (const listener of listeners) listener(message); }
+  if (message.type === 'state') { current = message; staleSelection = false; for (const listener of listeners) listener(); }
   if (typeof message.id !== 'number') return;
   const request = pending.get(message.id); pending.delete(message.id);
   if (message.code === 'inactiveTask') request?.reject(new InactiveTaskError(message.error));
@@ -43,9 +48,7 @@ export async function api<T = any>(route: string, body?: unknown, signal?: Abort
   signal?.throwIfAborted(); return result;
 }
 export function useHost<T = any>(): T | undefined {
-  const [state, setState] = useState<T | undefined>(current);
-  useEffect(() => { listeners.add(setState); return () => { listeners.delete(setState); }; }, []);
-  return state;
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 export const isSelectedTask = (id: string) => !staleSelection && current?.task?.id === id;
 export const command = (command: string, values: Record<string, unknown> = {}) => call('command', { command, taskId: current?.task?.id, ...values });
