@@ -49,6 +49,7 @@ export class Fixture {
     this.repo.run(["init", "-q"]);
     this.repo.run(["config", "user.name", "Test"]);
     this.repo.run(["config", "user.email", "test@localhost"]);
+    this.repo.run(["config", "core.autocrlf", "false"]);
     this.write("paper/main.tex", MAIN);
     this.write(METHOD, BODY);
     this.write(".gitignore", "*.aux\n");

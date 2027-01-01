@@ -236,6 +236,10 @@ function copyIndex(from: string, to: string) {
     return false;
   }
 }
+// The attribute source can contain working copies of .gitattributes. Only
+// the index tells Git which files already have CRLF stored in their blobs.
+type CheckoutAttributes = { source: string; index: string };
+
 // Each linked worktree has its own Git directory and snapshot index.
 const indexes = new Map<string, { saved: string; key?: string }>();
 export class Repo {
@@ -394,11 +398,11 @@ export class Repo {
   // hash-object does not load the index. For automatic text conversion Git
   // preserves CRLF already stored in the staged blob. Let add decide under
   // the exact index and attribute rules of this side of the checkout.
-  async cleanOidAsync(file: string, data: Buffer, attributes: string) {
-    const env = { ...process.env, GIT_ATTR_SOURCE: attributes };
+  async cleanOidAsync(file: string, data: Buffer, attributes: CheckoutAttributes) {
+    const env = { ...process.env, GIT_ATTR_SOURCE: attributes.source };
     // Check the canonical bytes, since an encoding or filter may hide the
     // line endings on disk. Binary index entries don't affect auto text.
-    const staged = await this.blobAsync(attributes, file);
+    const staged = await this.blobAsync(attributes.index, file);
     if (!staged?.includes("\r\n") || staged.includes(0))
       return this.textAsync(["hash-object", "-w", "--path", file, "--stdin"], { env, input: data });
     if (!file || cleanPath(file) !== file) throw new GitError("Invalid path: " + file);
@@ -409,7 +413,7 @@ export class Repo {
       const target = path.join(worktree, file);
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.writeFile(target, data);
-      await this.runAsync(["read-tree", attributes], { env: temporary });
+      await this.runAsync(["read-tree", attributes.index], { env: temporary });
       await this.runAsync(["add", "--sparse", "-f", "--", file], { env: temporary });
       return await this.textAsync(["rev-parse", "--verify", ":" + file], { env: temporary });
     } finally {
@@ -418,7 +422,7 @@ export class Repo {
   }
   // Merge Git blobs, not bytes in the checkout's encoding. Refuse to lose
   // working edits (for example, lines discarded by a clean filter).
-  async cleanFileAsync(file: string, data: Buffer, attributes: string) {
+  async cleanFileAsync(file: string, data: Buffer, attributes: CheckoutAttributes) {
     const oid = await this.cleanOidAsync(file, data, attributes);
     const blob = await this.runAsync(["cat-file", "blob", oid]);
     if (!blob.equals(data) && !(await this.checkoutBlobAsync(file, oid, attributes)).equals(data))
@@ -431,7 +435,7 @@ export class Repo {
   }
   // Compare Git's effective conversion rules, including inherited rules and
   // macros. NUL-delimited triples keep paths and attribute values unambiguous.
-  async changedCheckoutPathsAsync(paths: string[], attributes: string, current?: string) {
+  async changedCheckoutPathsAsync(paths: string[], attributes: CheckoutAttributes, current?: CheckoutAttributes) {
     if (!paths.length) return [];
     const input = paths.join("\0") + "\0";
     const read = async (source?: string) => {
@@ -441,7 +445,7 @@ export class Repo {
       ], { input });
       return out.toString().split("\0");
     };
-    const [before, after] = await Promise.all([read(current), read(attributes)]);
+    const [before, after] = await Promise.all([read(current?.source), read(attributes.source)]);
     const changed = new Set<string>();
     for (let i = 0; i < before.length - 1; i += 3) {
       if (before[i + 2] !== after[i + 2]) changed.add(before[i]);
@@ -450,16 +454,16 @@ export class Repo {
   }
   // Recreate the canonical blob from the journal before checking it out.
   // A merged manuscript blob can be unreachable after Git garbage collection.
-  async matchesCheckoutAsync(file: string, oid: string, data: Buffer, attributes: string) {
-    const env = { ...process.env, GIT_ATTR_SOURCE: attributes };
+  async matchesCheckoutAsync(file: string, oid: string, data: Buffer, attributes: CheckoutAttributes) {
+    const env = { ...process.env, GIT_ATTR_SOURCE: attributes.source };
     const clean = await this.cleanOidAsync(file, data, attributes);
     return clean === oid && (await this.filteredBlobAsync(file, oid, env)).equals(data);
   }
   private filteredBlobAsync(file: string, oid: string, env?: NodeJS.ProcessEnv) {
     return this.runAsync(["cat-file", "--filters", "--path=" + file, oid], { env });
   }
-  async checkoutBlobAsync(file: string, oid: string, attributes: string) {
-    const env = { ...process.env, GIT_ATTR_SOURCE: attributes };
+  async checkoutBlobAsync(file: string, oid: string, attributes: CheckoutAttributes) {
+    const env = { ...process.env, GIT_ATTR_SOURCE: attributes.source };
     const data = await this.filteredBlobAsync(file, oid, env);
     // Git can report a conversion failure on stderr but still exit zero
     // and emit the original bytes. Reject a lossy checkout before writing.
@@ -716,7 +720,7 @@ export class Repo {
     });
   }
   /** `treeWith` for servers: one index update for every file. */
-  async treeWithAsync(parent: string, contents: Record<string, Buffer | null>, checkoutAttributes?: string) {
+  async treeWithAsync(parent: string, contents: Record<string, Buffer | null>, checkoutAttributes?: CheckoutAttributes) {
     const files = Object.keys(contents).sort();
     const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "papilot-index-"));
     try {

@@ -71,7 +71,8 @@ export async function checkoutAttributeTree(repo: Repo, index: string, paths: It
     const { before } = inspectPath(repo.root, file);
     if (before.kind === "file") overlay[file] = before.data;
   }
-  return Object.keys(overlay).length ? repo.treeWithAsync(index, overlay) : index;
+  const source = Object.keys(overlay).length ? await repo.treeWithAsync(index, overlay) : index;
+  return { source, index };
 }
 
 function equal(a: Entry, b: Entry) {

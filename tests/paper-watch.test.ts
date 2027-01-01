@@ -12,7 +12,7 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-watch-data-'));
 process.env.PAPILOT_DATA = DATA;
 // Keep the watched configuration files independent of the machine running the tests.
 process.env.GIT_CONFIG_NOSYSTEM = '1';
-process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_GLOBAL = path.join(DATA, 'gitconfig');
 test.after(() => fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const { PaperWatch, unwatchable } = await import('../src/server/paper-watch.ts');
 const { Manuscripts, ignoredPaths, pdfWords } = await import('../src/server/manuscript.ts');

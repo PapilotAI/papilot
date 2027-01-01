@@ -590,6 +590,20 @@ test("clean CRLF manuscript stays up to date with core.autocrlf", async () => {
   expect(repo.rev("HEAD")).toBe(head);
 });
 
+test("sync removes a CRLF checkout of .gitattributes whose staged blob uses LF", async () => {
+  disk.repo.run(["config", "core.autocrlf", "true"]);
+  disk.write(encoding, "*.tex text\n");
+  disk.repo.run(["add", encoding]);
+  disk.repo.run(["commit", "-qm", "Add text rule"]);
+  const { repo, root, sync } = setup();
+  expect(disk.read(encoding, root)).toBe("*.tex text\r\n");
+  expect(repo.run(["show", ":" + encoding]).toString()).toBe("*.tex text\n");
+  disk.repo.run(["rm", encoding]);
+  expect((await sync()).status).toBe("synced");
+  expect(fs.existsSync(path.join(root, encoding))).toBe(false);
+  expect(repo.text(["status", "--porcelain"])).toBe("");
+});
+
 test("sync preserves CRLF stored in the index before enabling core.autocrlf", async () => {
   const original = BODY.replaceAll("\n", "\r\n");
   disk.repo.run(["config", "core.autocrlf", "false"]);
