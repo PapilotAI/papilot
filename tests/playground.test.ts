@@ -649,3 +649,10 @@ test('example task source reconstructs exact proposed files across all tasks, re
   assert.equal(storage.getItem('papilot:source-draft:task:example-clarity:main.tex'), null);
   assert.equal(storage.getItem('papilot:source-draft:playground-paper:main.tex'), null);
 });
+
+test('playground mentions use the local example files without a server', async () => {
+  const { api } = setup();
+  const context = await api<import('../src/shared.ts').SourceCompletionContext>(base + '/manuscript/completions?mentions=1');
+  assert.ok(context.files?.includes('main.tex'));
+  assert.ok(Array.isArray(context.labels) && Array.isArray(context.bibliography));
+});

@@ -21,6 +21,11 @@ export function ActionMenu({ label, title, actions, children, className = 'icon-
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => { if (context) show(); }, [context]);
   const opener = () => context?.target ?? trigger.current;
+  // Close before the parent checks focus after a list update. A disabled
+  // trigger cannot accept focus back from its popover.
+  useLayoutEffect(() => {
+    if (disabled && open) menu.current?.hidePopover();
+  }, [disabled, open]);
   useEffect(() => {
     if (!open) return;
     const dismiss = () => menu.current?.hidePopover();

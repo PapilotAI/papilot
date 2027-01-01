@@ -190,6 +190,14 @@ export function previewKey(buildKey: string, pdfPath: string, buildRoot?: string
   const target = (buildRoot && relativeBuildPath(buildRoot, pdfPath)) || pdfPath;
   return createHash('sha256').update(`${buildKey}:${target}`).digest('hex').slice(0, 16);
 }
+/** A compiled PDF and what locating a mark on it reads; `cache` and `folder` name its build in a build cache. */
+export interface KeptBuild { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string; cache?: string; folder?: string }
+// A build is named by its folder below cache/builds, however the path is
+// spelled (a link such as /var, or a short Windows name).
+function cacheFolder(file: string): { cache: string; folder: string } | undefined {
+  const parts = path.resolve(file).split(path.sep), at = parts.lastIndexOf('builds');
+  return at > 0 && parts[at - 1] === 'cache' && parts[at + 1] ? { cache: parts.slice(0, at + 1).join(path.sep), folder: parts[at + 1] } : undefined;
+}
 const legacyPreviewKey = (buildKey: string, pdfPath: string) => createHash('sha256').update(buildKey + pdfPath).digest('hex').slice(0, 16);
 
 const exec = promisify(execFile);
@@ -1009,9 +1017,18 @@ export class Manuscripts extends EventEmitter {
   existingSession(projectId: string, document?: string) {
     return this.projectSessions(projectId).find(id => this.sessions.get(id)?.document === document) || projectId;
   }
+  private stopping = false;
+  private pendingBuilds = new Set<Promise<void>>();
+  /** Drain builds, including any follow-up compilation and cache cleanup. */
+  async waitForBuilds() {
+    while (this.pendingBuilds.size || this.snapshots.size) {
+      await Promise.allSettled([...this.pendingBuilds, ...Array.from(this.snapshots.values(), entry => entry.next ?? entry.current)]);
+    }
+  }
   /** Stops every compiler this process started, also paused ones, so that
    *  nothing keeps running after Papilot quits. */
   async stop() {
+    this.stopping = true;
     const stopping = Promise.all([this.reviewSnapshots.stop(), this.pdfReader.stop()]);
     const { stopAll } = await import(pathToFileURL(path.join(ENGINE, 'src/core/process.ts')).href);
     stopAll();
@@ -1083,6 +1100,40 @@ export class Manuscripts extends EventEmitter {
     }
     const shown = key ? this.shown.get(`${projectId}:${key}`) : undefined;
     return shown && fs.existsSync(shown.pdf) ? shown : null;
+  }
+
+  /**
+   * Where the PDF named `key` is kept: what locating a mark on it reads and,
+   * for a build in the paper's build cache, that cache and the build's folder
+   * in it. A share link records this for the PDF it shares.
+   */
+  keptBuild(projectId: string, key: string): KeptBuild | null {
+    const shown = this.shownBuild(projectId, key);
+    if (!shown) return null;
+    const cached = cacheFolder(shown.root ?? shown.pdf);
+    return { pdf: shown.pdf, ...(shown.root ? { root: shown.root } : {}), ...(shown.cwd ? { cwd: shown.cwd } : {}), ...(shown.sourceDir ? { sourceDir: shown.sourceDir } : {}),
+      ...(shown.document ? { document: shown.document } : {}), ...cached };
+  }
+  /** The build cache of the paper in this folder. */
+  async buildCache(root: string) {
+    return path.join((await engine()).stateOf(root), 'cache/builds');
+  }
+  /** Makes a kept build known again, as after a restart, while its PDF is still there. */
+  recall(projectId: string, key: string, build: KeptBuild) {
+    if (!this.shownBuild(projectId, key) && fs.existsSync(build.pdf)) this.remember(projectId, key, build.pdf, build.root, build.sourceDir, build.document, build.cwd);
+  }
+  /** Records the build folders that share links still need, which every cleanup of the cache keeps. */
+  async keepShared(cache: string, folders: Iterable<string>) {
+    await (await engine()).pinBuilds(cache, folders, 'share');
+  }
+  /**
+   * Where marks made on earlier PDFs sit in `pdf`, in order, by the rule that
+   * shows a note on a newer build (`reanchor`); null for a mark whose place is
+   * not proven. `quote` is the text its own PDF has under the mark. A share
+   * link places its reviewers' comments on its latest version with this.
+   */
+  placeMarks(pdf: string, marks: { previous: string; page: number; rect: Rect; rects?: Rect[]; quote: string }[]) {
+    return this.pdfReader.place(pdf, marks.map(({ previous, ...mark }) => ({ note: mark as Annotation, previous })));
   }
 
   // Demo previews live outside the compiler cache. Register their persisted
@@ -1441,7 +1492,7 @@ export class Manuscripts extends EventEmitter {
     this.roots.set(this.sessions.get(projectId)?.projectId || projectId, root);
     this.stale.delete(projectId);
     this.emit('change', projectId);
-    void (async () => {
+    const pending = (async () => {
       let project: BuildProject | undefined;
       try {
         const { buildWithLocalInputs, LocalInputUnreadable, LocalInputsChanged, readLookedFor, writeLookedFor, Repo, loadProject, PdfDocument } = await engine();
@@ -1547,9 +1598,11 @@ export class Manuscripts extends EventEmitter {
       }
       this.emit('change', projectId);
       // Edits made while this build ran are compiled next, right away.
-      if (this.stale.delete(projectId)) void this.refresh(projectId, root).catch(() => undefined);
-      if (project?.state) this.pruneBuilds(path.join(project.state, 'cache/builds'), this.sessions.get(projectId)?.projectId || projectId);
+      if (this.stale.delete(projectId) && !this.stopping) await this.refresh(projectId, root).catch(() => undefined);
+      if (project?.state) await this.pruneBuilds(path.join(project.state, 'cache/builds'), this.sessions.get(projectId)?.projectId || projectId);
     })();
+    this.pendingBuilds.add(pending);
+    void pending.finally(() => this.pendingBuilds.delete(pending));
     return build;
   }
 
@@ -1564,20 +1617,19 @@ export class Manuscripts extends EventEmitter {
   /** The PDFs (preview keys) the paper's notes are on. */
   noteKeys?: (projectId: string) => Iterable<string>;
   private pruneBuilds(cache: string, projectId: string) {
-    if (this.pruning.has(cache)) return;
+    // A compiler can finish after shutdown has closed the annotation store.
+    if (this.stopping || this.pruning.has(cache)) return;
     this.pruning.add(cache);
-    void (async () => {
+    return (async () => {
       // The review engine records the builds its open rounds compare when it
       // starts and after each round. Until then, only it prunes them.
       if (!fs.existsSync(path.join(cache, 'pinned.json')) && fs.existsSync(path.join(path.dirname(path.dirname(cache)), 'state.sqlite3'))
         && this.hasTasks?.(projectId) !== false) return;
       const keep = new Set<string>(), notes = new Set(this.noteKeys?.(projectId) ?? []);
       // A version shown only for comparison is remembered by its PDF alone.
-      // The build is named by its folder below cache/builds, however the
-      // path is spelled (a link such as /var, or a short Windows name).
       for (const { root, pdf } of this.shown.values()) {
-        const parts = path.resolve(root ?? pdf).split(path.sep), at = parts.lastIndexOf('builds');
-        if (at > 0 && parts[at - 1] === 'cache' && parts[at + 1]) keep.add(parts[at + 1]);
+        const folder = cacheFolder(root ?? pdf)?.folder;
+        if (folder) keep.add(folder);
       }
       if (notes.size)
         for (const entry of await fs.promises.readdir(cache, { withFileTypes: true }).catch(() => [])) {

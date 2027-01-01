@@ -1,7 +1,9 @@
 import { isNode } from './owner-window.ts';
 
-const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor';
-const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
+const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor, .browser-panel';
+export const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
+// Passive hints in the top layer leave input with the underlying panel.
+export const POPOVER_OVERLAY_SELECTOR = '[popover]:popover-open:not(.rail-tip):not([role="tooltip"])';
 
 const trackedDocuments = new WeakSet<Document>();
 const lastRegionByDoc = new WeakMap<Document, Element>();
@@ -29,11 +31,14 @@ function topmostOpenDialog(doc: Document): HTMLDialogElement | null {
   return dialogs.length ? dialogs[dialogs.length - 1] : null;
 }
 
-function isRegionUsable(region: Element | null, doc: Document): region is HTMLElement {
+/** Whether the author can see and use `region`: shown, not inert, and not behind a dialog. */
+export function isRegionUsable(region: Element | null, doc: Document): region is HTMLElement {
   if (!region || !region.isConnected || region.ownerDocument !== doc) return false;
   if (region.closest('[hidden], [inert]')) return false;
   const html = region as HTMLElement;
   if (html.clientHeight <= 0 && html.getBoundingClientRect().height <= 0) return false;
+  const style = doc.defaultView?.getComputedStyle?.(html);
+  if (style && (style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none')) return false;
   const openDialog = topmostOpenDialog(doc);
   if (openDialog && !openDialog.contains(region)) return false;
   return true;
@@ -99,7 +104,7 @@ export function chatOwnsFind(panel: HTMLElement | null, event: KeyboardEvent): b
   // a single visible Chat panel owns Cmd/Ctrl+F by default when focus is neutral.
   const openDialog = topmostOpenDialog(doc);
   const scope: ParentNode = openDialog ?? doc;
-  const others = Array.from(scope.querySelectorAll('.pdf-view, .review-viewport, .source-panel, .cm-editor'))
+  const others = Array.from(scope.querySelectorAll('.pdf-view, .review-viewport, .source-panel, .cm-editor, .browser-panel'))
     .filter(el => isRegionUsable(el, doc));
   if (others.length > 0) return false;
   const chats = Array.from(scope.querySelectorAll('.activity-panel')).filter(el => isRegionUsable(el, doc));
@@ -115,4 +120,16 @@ export function pdfOwnsFind(root: HTMLElement | null, event: KeyboardEvent): boo
   if (resolved) return resolved === root || root.contains(resolved);
   if (isEditableOutside(event.target, root)) return false;
   return true;
+}
+
+/** Whether a Built-in Browser `.browser-panel` should handle a Cmd/Ctrl+F
+ *  keydown event. Strictly requires focus inside the browser panel itself so
+ *  Cmd/Ctrl+F never steals shortcuts from the sidebar, PDF, Chat, or Source. */
+export function browserOwnsFind(panel: HTMLElement | null, event: KeyboardEvent): boolean {
+  if (!panel || event.defaultPrevented) return false;
+  const doc = panel.ownerDocument;
+  if (!isRegionUsable(panel, doc)) return false;
+  const target = asElement(event.target);
+  const active = asElement(doc.activeElement);
+  return Boolean((target && panel.contains(target)) || (active && panel.contains(active)));
 }

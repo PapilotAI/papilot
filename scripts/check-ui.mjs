@@ -729,6 +729,42 @@ try {
   await page.getByRole('button', { name: /^Clarify the introduction/ }).click();
   console.log('PASS: Notification scenarios, background filtering, master switch, persistence and cross-tab sync');
 
+  // Phone browsers, including Papilot added to the home screen, show
+  // notifications only from a service worker and throw when the page creates
+  // one. Settings says so instead of a switch that delivers nothing, before
+  // permission is asked and after it was granted in an earlier visit.
+  for (const granted of [false, true]) {
+    const phone = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1440, height: 900 } });
+    const phonePage = await phone.newPage();
+    await phonePage.addInitScript(granted => {
+      window.Notification = class {
+        static permission = granted ? 'granted' : 'default';
+        static requestPermission = async () => 'granted';
+        constructor() { throw new TypeError("Failed to construct 'Notification': Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead."); }
+      };
+      if (granted) localStorage.setItem('papilot:notifications', 'on');
+    }, granted);
+    await phonePage.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/api/runtime/requirements') ? readyRequirements : new URL(route.request().url()).pathname === '/api/state' ? snapshot : { items: [], build: { status: 'building' }, git: { files: [] } } }));
+    await phonePage.goto(origin);
+    await phonePage.getByRole('button', { name: 'Settings', exact: true }).click();
+    const phoneSettings = phonePage.locator('dialog').filter({ has: phonePage.locator('.settings-dialog') });
+    const phoneSwitch = phoneSettings.getByRole('switch', { name: 'Notifications', exact: true });
+    if (granted) {
+      await expect(phoneSwitch).toBeChecked();
+      await phoneSettings.getByRole('button', { name: 'Send a test notification' }).click();
+    }
+    await expect(phoneSettings.getByText('This browser cannot show notifications.', { exact: true })).toBeVisible();
+    await expect(phoneSwitch).not.toBeChecked();
+    await expect(phoneSwitch).toBeDisabled();
+    await expect(phoneSettings.locator('.settings-notification-event')).toHaveCount(0);
+    if (!granted) {
+      await phonePage.setViewportSize({ width: 390, height: 844 });
+      await phonePage.screenshot({ path: 'test-results/settings-notifications-phone.png' });
+    }
+    await phone.close();
+  }
+  console.log('PASS: Phone browsers that only show notifications from a service worker say so in Settings');
+
   const switcher = page.getByRole('button', { name: 'Document: Example paper', exact: true });
   await switcher.click();
   await page.getByRole('menuitemradio', { name: 'Example paper', exact: true }).waitFor();
@@ -1331,6 +1367,10 @@ try {
   gitState.files.push({ path: 'main.aux', status: '?', staged: false, unstaged: true }, { path: 'main.log', status: '?', staged: false, unstaged: true });
   await pdfLink.click();
   await page.getByRole('heading', { name: 'Manuscript', exact: true }).waitFor();
+  // The fixture removed a task in the background. Wait until clicks on
+  // the rows that moved are accepted before opening the task and its menu.
+  await expect(page.locator(`.task-row[data-task="${notesTask}"]`)).toHaveCount(0);
+  await expect(page.locator('.task-list')).not.toHaveAttribute('data-shift-guarded', 'true');
   await page.locator(`.task-row[data-task="${task.id}"] .task-link`).click();
   await page.locator('.git-link').click();
   const gitPanel = page.getByRole('region', { name: 'Version Management' });
@@ -1779,6 +1819,8 @@ try {
   const secondTask = { ...task, id: 'fixture-task-0002', name: 'p-second', title: 'Check the notation', review: null };
   snapshot.tasks.push(secondTask);
   await page.getByRole('button', { name: /^Check the notation/ }).waitFor();
+  // Wait for the brief sidebar shift guard (triggered by secondTask inserting at the top) to clear.
+  await page.clock.runFor(600);
   const activeBeforeMenu = await page.locator('.task-link.active').innerText();
   const otherMenu = page.getByRole('button', { name: `Task actions for ${secondTask.title}`, exact: true });
   await otherMenu.click();

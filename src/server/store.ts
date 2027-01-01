@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isTaskReviewNote, type Annotation, type Project, type Task, type Run, type TimelineItem } from '../shared.ts';
+import { isTaskReviewNote, normalizeAnnotation, type Annotation, type Project, type Task, type Run, type TimelineItem } from '../shared.ts';
 
 // A thread's task, through the task_threads index.
 export const TASK_BY_THREAD = "SELECT data FROM tasks WHERE json_extract(data,'$.threadId')=? ORDER BY rowid LIMIT 1";
@@ -42,7 +42,20 @@ export class Store extends EventEmitter {
         CREATE TABLE IF NOT EXISTS activity_sync_ledger(account_id TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(account_id, key));
         CREATE INDEX IF NOT EXISTS task_items ON items(task_id,created);
         CREATE INDEX IF NOT EXISTS task_runs ON runs(task_id,status);
-        CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));`);
+        CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));
+        -- Share links (docs/share-links.md). author_key and link_url are secrets.
+        CREATE TABLE IF NOT EXISTS share_links(share_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, document TEXT NOT NULL, title TEXT NOT NULL,
+          link_url TEXT NOT NULL, author_key TEXT NOT NULL, share_origin TEXT NOT NULL, account_user_id TEXT,
+          status TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+          cursor INTEGER NOT NULL DEFAULT 0, last_synced_at INTEGER, last_error TEXT, ended_at INTEGER, final_synced_at INTEGER, view TEXT);
+        CREATE INDEX IF NOT EXISTS share_links_by_project ON share_links(project_id);
+        -- One row per version of a link's PDF: the build it is, and its upload.
+        CREATE TABLE IF NOT EXISTS share_link_versions(share_id TEXT NOT NULL, version INTEGER NOT NULL, build_key TEXT NOT NULL, build TEXT NOT NULL,
+          sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, page_count INTEGER NOT NULL, uploaded_at INTEGER, upload_error TEXT, PRIMARY KEY(share_id, version));
+        -- One row per comment: the note it became, its mark on the version it was made on, and the latest version it was placed for.
+        CREATE TABLE IF NOT EXISTS share_link_notes(share_id TEXT NOT NULL, comment_id TEXT NOT NULL, annotation_id TEXT, seq INTEGER NOT NULL,
+          body TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT, page INTEGER, rect TEXT, rects TEXT, quote TEXT NOT NULL DEFAULT '',
+          deleted INTEGER NOT NULL DEFAULT 0, placed_version INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(share_id, comment_id));`);
       // Keep the host's settings when upgrading a formerly shared workspace.
       // Papers, tasks, notes and historical attribution stay intact; credentials
       // and invitations are removed together so they cannot be reused.
@@ -147,6 +160,9 @@ export class Store extends EventEmitter {
       const clearPrefix = `annotation-clear:${id}:`;
       this.db.prepare('DELETE FROM settings WHERE substr(key,1,?)=?').run(clearPrefix.length, clearPrefix);
       for (const table of ['tasks', 'annotations', 'anchor_sources']) this.db.prepare(`DELETE FROM ${table} WHERE project_id=?`).run(id);
+      // A share's author key and link are secrets: they go with the paper (ShareService.removed stops the links).
+      for (const table of ['share_link_notes', 'share_link_versions']) this.db.prepare(`DELETE FROM ${table} WHERE share_id IN (SELECT share_id FROM share_links WHERE project_id=?)`).run(id);
+      this.db.prepare('DELETE FROM share_links WHERE project_id=?').run(id);
       this.db.prepare(
         'DELETE FROM activity_sync_ledger WHERE key IN (SELECT key FROM activity_events WHERE project_id=? AND source_account_id IS NULL)',
       ).run(id);
@@ -226,10 +242,10 @@ export class Store extends EventEmitter {
     if (!row) throw new Error('The PDF snapshot for this review is unavailable. Start a new AI review.');
     return JSON.parse(row.data);
   }
-  annotations(projectId: string, deleted = false) { return (this.db.prepare('SELECT data FROM annotations WHERE project_id=? ORDER BY rowid').all(projectId) as { data: string }[]).map(r => JSON.parse(r.data) as Annotation).filter(note => deleted || note.deletedAt === undefined); }
+  annotations(projectId: string, deleted = false) { return (this.db.prepare('SELECT data FROM annotations WHERE project_id=? ORDER BY rowid').all(projectId) as { data: string }[]).map(r => normalizeAnnotation(JSON.parse(r.data) as Annotation)).filter(note => deleted || note.deletedAt === undefined); }
   findAnnotation(projectId: string, id: string) {
     const row = this.db.prepare('SELECT data FROM annotations WHERE id=? AND project_id=?').get(id, projectId) as { data: string } | undefined;
-    return row ? JSON.parse(row.data) as Annotation : undefined;
+    return row ? normalizeAnnotation(JSON.parse(row.data) as Annotation) : undefined;
   }
   annotation(projectId: string, id: string) {
     const note = this.findAnnotation(projectId, id);
@@ -290,6 +306,13 @@ export class Store extends EventEmitter {
     this.itemRevisions.delete(id);
     this.itemResyncAt.delete(id);
     this.emit('change');
+  }
+  // Some agents omit the tool result after accepting an answer. Only a
+  // successful turn can supply that missing completion.
+  settleAnsweredQuestions(taskId: string, turnId: string) {
+    const rows = this.db.prepare(`SELECT data FROM items WHERE task_id=? AND instr(id,?)=1
+      AND json_extract(data,'$.status')='inProgress' AND json_extract(data,'$.meta.answered') IS NOT NULL`).all(taskId, `${taskId}:${turnId}:`);
+    for (const row of rows) this.saveItem({ ...JSON.parse(row.data as string), status: 'completed' });
   }
   // A turn that ended without finishing its steps leaves none of them running.
   settleSteps(taskId: string) {

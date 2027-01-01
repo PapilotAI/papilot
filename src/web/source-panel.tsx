@@ -788,11 +788,14 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     if (saving.current || requestedRound.current !== undefined) return;
     const token = ++refreshToken.current, owner = request.current, ownerScope = scope;
     const isFresh = () => refreshToken.current === token && request.current === owner && currentScope.current === ownerScope && requestedRound.current === undefined;
-    // Recover an open added file if a rejected addition is restored by Undo.
-    if (!current && removedFile.current && removedFile.current.scope === scope && latest.current?.state === 'failed') {
-      const target = removedFile.current.file, settle = settler();
-      void read(target).then(file => {
-        if (!isFresh() || latest.current?.file) return;
+    // Undo can arrive after the rejection marked the file as removed but
+    // before React has cleared it from the editor.
+    const removed = removedFile.current;
+    if (removed?.scope === scope && (!current || current.file === removed.file)) {
+      const settle = settler();
+      void read(removed.file).then(file => {
+        const open = latest.current?.file;
+        if (!isFresh() || (open && open.file !== removed.file)) return;
         removedFile.current = null;
         shown.current = null;
         settle(value => ({ ...value, state: 'ready', error: undefined, file }));
@@ -800,18 +803,25 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       return () => { refreshToken.current++; };
     }
     if (!current) return;
+    // Round zero is the live worktree awaiting its first publication.
+    // Explicit historical reads never enter this refresh (see isFresh).
+    const preReview = (file: SourceFile) => taskId && file.round === 0 && file.readOnly;
     const settle = settler();
     void read(current.file).then(file => {
       if (!isFresh()) return;
       const now = latest.current?.file;
-      if (!now || now.file !== file.file || Boolean(now.readOnly) !== Boolean(file.readOnly)) return;
-      if (saving.current || dirty || unsaved()) return;
+      if (!now || now.file !== file.file) return;
+      const published = preReview(now) && (file.round ?? 0) > 0 && !file.readOnly;
+      if (!published && Boolean(now.readOnly) !== Boolean(file.readOnly)) return;
+      // Typing begun while the file was read keeps its text; saving it then
+      // reports that the file changed.
+      if (dirty || unsaved() || saving.current) return;
       if (file.revision !== now.revision || file.base !== now.base || file.round !== now.round || file.reviewed !== now.reviewed || String(file.reverted) !== String(now.reverted) || JSON.stringify(file.worded) !== JSON.stringify(now.worded))
         settle(value => value.file?.file === file.file ? { ...value, file } : value);
     }, error => {
       if (!isFresh() || !isMissingFileError(error)) return;
       const now = latest.current?.file;
-      if (!now || now.file !== current.file || now.readOnly) return;
+      if (!now || now.file !== current.file || (now.readOnly && !preReview(now))) return;
       // Preserve any unsaved draft before clearing the removed buffer so Undo can restore it.
       flushDraft();
       removedFile.current = { file: current.file, scope: ownerScope };

@@ -258,3 +258,22 @@ it("edits a change in a worktree checked out with CRLF over the round's LF text"
   await app.publisher.join();
   expect(fs.readFileSync(file, "utf8")).toBe(lf.replace("Agent wording.", "My wording.").replace(/\n/g, "\r\n"));
 });
+
+it("keeps live chat source read-only until publication, then reads and saves the published file", async () => {
+  const draft = app.tasks.create("draft", "Draft", [], ["paper"], true);
+  f.edit(draft, METHOD, "Method sentence 2.", "Draft wording.");
+  const file = app.sourceEdits.readFile(draft.name, METHOD);
+  expect(file).toMatchObject({ round: 0, readOnly: true });
+  expect(file.text).toContain("Draft wording.");
+  expect(() => app.sourceEdits.readFile(draft.name, "../paper/main.tex")).toThrow();
+  expect(() => app.sourceEdits.readFile(draft.name, METHOD, 1)).toThrow("no review yet");
+  f.edit(draft, METHOD, "Draft wording.", "Published wording.");
+  fakeRound(app, draft.name);
+  const live = app.sourceEdits.readFile(draft.name, METHOD);
+  expect(live.round).toBe(1);
+  expect(live.readOnly).toBeFalsy();
+  expect(live.text).toContain("Published wording.");
+  await app.sourceEdits.saveFile(draft.name, { id: "edit-live", round: live.round, file: METHOD, revision: live.revision, text: "Edited." });
+  await app.publisher.join();
+  expect(f.read(METHOD, draft.worktree)).toBe("Edited.");
+});

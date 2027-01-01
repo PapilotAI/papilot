@@ -1,4 +1,5 @@
 import type { GroupInstructions, NoteGroup } from './note-groups.ts';
+import { shareEmail } from './share-contract.ts';
 import { isSkillIcon, type SkillIcon } from './skill-icons.ts';
 export type TaskStatus = 'preparing' | 'idle' | 'queued' | 'running' | 'waiting_input' | 'building' | 'reviewing' | 'interrupted' | 'failed' | 'uncertain' | 'deleting';
 export interface Project { id: string; name: string; path: string; createdAt: number; /** For a Markdown document, the author's file that Papilot's copy follows. */ origin?: string; /** Automatically seeded bundled desktop demo paper. */ demo?: true }
@@ -197,7 +198,7 @@ export function taskFinished(task: Task) {
 // or the published round. Older runs omit it. model is the one the turn started
 // with; usage records keep it when the task's model changes during the turn.
 // startedAt: when Papilot sent the run to its agent; a run cancelled while queued has none.
-export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
+export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; privateInputAttempt?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
 /** One part of what fills the context window; ids are named in the web app. */
 export interface ContextPart { id: string; tokens: number }
 /** breakdown: the parts, when the agent can tell them apart, adding up to the window. */
@@ -237,7 +238,8 @@ export interface ChatPlace { itemId: string; speaker: string; createdAt: number;
 // paper: where a note made in the task's PDF reader was, so its page can be
 // shown to the agent; chat: where a note made on a chat message was;
 // context: what the agent is told beyond its location.
-export interface NoteSummary { group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
+/** A note as a prompt and the chat show it. `reviewer` names a share-link reviewer whose words it carries. */
+export interface NoteSummary { reviewer?: { id?: string; name: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
 export interface NoteChange { round: number; stop: number; units: string[]; state: 'pending' | 'accepted' | 'rejected' | 'commented' | 'mixed'; match: 'source' | 'quote' | 'agent' }
 export interface NoteReturnState { returned: boolean; undoReturnAt?: number }
 export interface RemovedNoteReturn { id: string; projectId: string; createdAt: number; originalId: string }
@@ -294,13 +296,71 @@ export interface CollaborationRaceResultMeta {
 }
 export type UserMessageIntent = 'steer' | 'promoted_queued_to_steer';
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
-export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent }
-// Historical attribution on messages and notes from older shared workspaces.
-export interface Author { id: string; name: string }
+export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta; intent?: UserMessageIntent; answered?: AnsweredQuestion[] }
+// Who wrote a message or note. Notes the local owner writes carry no author;
+// a reviewer's note from a share link is a 'guest', a note read from a PDF's
+// annotations is a 'pdf-import' (older imports have only the id 'pdf-import').
+// Messages and notes from older shared workspaces have no kind.
+export type AuthorKind = 'owner' | 'guest' | 'pdf-import';
+export const AUTHOR_KINDS: readonly AuthorKind[] = ['owner', 'guest', 'pdf-import'];
+export const isAuthorKind = (value: unknown): value is AuthorKind => typeof value === 'string' && (AUTHOR_KINDS as readonly string[]).includes(value);
+/** color: an optional #rrggbb for the author's avatar; without it the color follows the id. */
+/** `email`: the verified address of the account a reviewer signed in with (docs/share-links.md). */
+export interface Author { id: string; name: string; kind?: AuthorKind; color?: string; email?: string }
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const cleanId = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 200 && !CONTROL.test(value) ? value.trim() : '';
+// A display name is one line; a longer one is cut rather than lost.
+const cleanName = (value: unknown) => typeof value === 'string' ? [...value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 120).join('').trim() : '';
+/** The author as stored, or undefined when it has no usable id or name. Unknown kinds and invalid colors are dropped. */
+export function normalizeAuthor(value: unknown): Author | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const id = cleanId(raw.id), name = cleanName(raw.name);
+  if (!id || !name) return undefined;
+  const kind = isAuthorKind(raw.kind) ? raw.kind : id === 'pdf-import' ? 'pdf-import' : undefined;
+  const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim()) ? raw.color.trim().toLowerCase() : undefined;
+  const email = shareEmail(raw.email);
+  return { id, name, ...(kind ? { kind } : {}), ...(color ? { color } : {}), ...(email ? { email } : {}) };
+}
+/** The shared review comment a note was imported from (docs/share-links.md). */
+export interface AnnotationShare { shareId: string; commentId: string; participantId: string }
+export function normalizeAnnotationShare(value: unknown): AnnotationShare | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const shareId = cleanId(raw.shareId), commentId = cleanId(raw.commentId), participantId = cleanId(raw.participantId);
+  return shareId && commentId && participantId ? { shareId, commentId, participantId } : undefined;
+}
 // A failed review build as the engine reports it; log is the compiler log's path.
 export interface BuildFailure { error: string; details: string[]; log?: string }
 export interface FeedbackSummary { round: number | null; accepted: number; rejected: number; undone: number; comments: { where: string; text: string }[]; buildError?: boolean }
 export interface Skill { output?: 'annotations'; id: string; name: string; description: string; hint: string; icon?: SkillIcon; source: 'builtin' | 'user' | 'paper' }
+// A question an agent asks mid-turn. Agents without an "Other" choice send
+// isOther: false; multiSelect lets several options answer one question.
+export interface AgentQuestionOption { label: string; description?: string }
+export interface AgentQuestion { id: string; header?: string; question: string; options?: AgentQuestionOption[]; literalOptions?: boolean; multiSelect?: boolean; isOther?: boolean; isSecret?: boolean; secret?: boolean }
+export const isSecretQuestion = (question: Pick<AgentQuestion, 'isSecret' | 'secret'>) => Boolean(question?.isSecret || question?.secret);
+// The answer protocol sends trimmed labels, without descriptions or IDs.
+// Keep the first occurrence in display order for each possible answer.
+export function questionOptions(question: AgentQuestion) {
+  const options = new Map<string, AgentQuestionOption>();
+  for (const option of question.options ?? []) {
+    const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    if (label && !options.has(label)) options.set(label, { ...option, label });
+  }
+  return [...options.values()];
+}
+// Drafts and replies use object keys, so IDs must be distinct strings.
+export function hasUniqueQuestionIds(questions: readonly AgentQuestion[]): boolean {
+  if (!Array.isArray(questions)) return false;
+  const seen = new Set<string>();
+  for (const question of questions) {
+    if (typeof question?.id !== 'string' || seen.has(question.id)) return false;
+    seen.add(question.id);
+  }
+  return true;
+}
+/** What the author answered, kept in the timeline. A secret answer is recorded as given, never as written. */
+export interface AnsweredQuestion { question: string; header?: string; answers: string[]; secret?: true; literalOptions?: boolean }
 export interface PendingRequest { id: string; taskId: string; method: string; params: Record<string, any>; createdAt: number }
 export type AgentId = 'papilot' | 'pi' | 'codex' | 'claude' | 'antigravity' | 'kimi' | 'cursor' | 'copilot' | 'grok' | 'opencode' | 'qwen' | 'glm' | 'zcode' | 'deepseek' | 'qoder' | 'codebuddy' | 'workbuddy' | 'omp' | 'collaboration' | 'chatgpt';
 // Every agent Papilot can drive, in menu order. Only the ones found on the host are offered.
@@ -826,7 +886,44 @@ export function validateQuickNotes(value: unknown): QuickNote[] | null {
   return out;
 }
 export interface AnnotationResolution { actor: string; at: number; buildKey: string | null; commit?: string; note?: string }
-export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; deletedAt?: number; deletedBatch?: string }
+export interface Annotation { returnAction?: { taskId: string; id: string; key: string; originalId: string; undone?: boolean }; returnDecisions?: string[]; returnReplay?: string; returnReplays?: string[]; agentAnnotation?: { taskId?: string; source?: 'cli'; request: string }; resolution?: AnnotationResolution; context?: string[]; groupInstruction?: string; /** The root document whose PDF it is on; absent on notes from before a paper could compile several. */ document?: string; aiReview?: { taskId: string; agent: AgentId; sourceId?: string; copiedTo?: string }; pdfImport?: { id?: string; subtype?: string; replyTo?: string }; group?: NoteGroup; kind?: MarkKind; stamp?: string; id: string; projectId: string; key: string; page: number; rect: [number, number, number, number]; rects?: [number, number, number, number][]; comment: string; quote: string; source: { file: string; lines: [number, number]; excerpt?: string } | null; createdAt: number; taskId?: string; author?: Author; share?: AnnotationShare; deletedAt?: number; deletedBatch?: string }
+// Notes are stored as JSON: their author and share link are checked when read,
+// so a malformed one is dropped rather than shown or sent to an agent.
+export function normalizeAnnotation(note: Annotation): Annotation {
+  const { author: rawAuthor, share: rawShare, ...rest } = note;
+  const author = rawAuthor === undefined ? undefined : normalizeAuthor(rawAuthor);
+  const share = rawShare === undefined ? undefined : normalizeAnnotationShare(rawShare);
+  return rawAuthor === undefined && rawShare === undefined ? note : { ...rest, ...(author ? { author } : {}), ...(share ? { share } : {}) };
+}
+
+// A paper's share links as the workspace shows them (docs/share-links.md).
+// The links are secrets of the author's own workspace and never leave it.
+/** `email`: the verified address of the account the reviewer signed in with. */
+export interface PaperShareReviewer { participantId: string; displayName: string; email?: string; commentCount: number }
+export interface PaperShare {
+  shareId: string; document: string; title: string; status: 'active' | 'revoked' | 'expired';
+  /** The version the link shares: the latest whose PDF has been uploaded, and the first while that one is on its way. */
+  version: number;
+  /** That version's PDF. */
+  buildKey: string;
+  /** Whether the PDF the paper shows is that version. True also while the paper has no PDF to compare. */
+  current: boolean;
+  /** The link reviewers open; null until the first PDF has been uploaded. */
+  linkUrl: string | null;
+  expiresAt: string; createdAt: string;
+  /** A version whose upload has not finished: the first, or a newer PDF for the link. Null when every version is uploaded. */
+  pendingVersion: number | null;
+  /** That upload is running right now. */
+  uploading: boolean;
+  /** Why it last failed, until it succeeds. */
+  uploadError: string | null;
+  /** Still pulls comments: active, or ended and not yet pulled one last time. */
+  pullable: boolean; lastSyncedAt: number | null;
+  /** Why the last pull failed, until one succeeds. */
+  lastError: string | null;
+  reviewers: PaperShareReviewer[]; commentCount: number;
+}
+export interface PaperShares { shares: PaperShare[]; available: boolean; development: boolean }
 // Review findings stay with their task; only explicit copies belong to the manuscript.
 export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !note.aiReview.sourceId);
 export interface NoteSection { id: string; title: string; level: number; notes: string[] }
@@ -848,9 +945,10 @@ export interface AnnotationGroupEdit extends AnnotationGroupState { from: Pick<A
 export interface AnnotationBatch { document: string | null; batch: string; ids: string[] }
 export interface AnnotationBatchResult { changed: string[]; restoredIds?: string[]; failed: { id: string; error: string }[]; annotations: Annotation[] }
 export interface PdfAnnotationImportResult { imported: Annotation[]; updated: Annotation[]; skippedDuplicates: number; skippedOutOfRange: number; totalFound: number }
+/** shareSync: on this computer's own workspace, whether the paper has share links that still pull reviewer comments. */
 export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?: string; annotations: Annotation[]; inFlightMarks?: InFlightMark[]; noteSections?: NoteSection[]; unplacedSectionNotes?: number;
   /** The note sections are still being worked out: read the manuscript again shortly. */
-  noteSectionsPending?: true; notePageLayouts?: Record<number, PageReadingLayout> }
+  noteSectionsPending?: true; notePageLayouts?: Record<number, PageReadingLayout>; shareSync?: { pullable: boolean } }
 // A source file for manual editing, as it is on disk: `revision` names its
 // bytes, so a save refuses when the file changed meanwhile, and `base` is the
 // file at the last commit (null when it has none), to show what changed.
@@ -866,7 +964,14 @@ export interface SourceFile { file: string; revision: string; text: string; base
 export interface SourceCompletionBibEntry { key: string; title?: string; author?: string; year?: string }
 export interface SourceCompletionLabel { label: string; file: string; line?: number }
 export interface SourceCompletionMacro { name: string; args?: number; file?: string; line?: number }
+// Non-figure paths covered by worktree mention listings.
+export const MENTION_FILE_EXTENSION = /\.(?:tex|ltx|typ|md|markdown|mdx|rmd|qmd|bib|sty|cls|bst|py|csv|tsv|txt|r|lua|ya?ml|json)/iu;
+export const MENTION_FILE = new RegExp(MENTION_FILE_EXTENSION.source + '$', MENTION_FILE_EXTENSION.flags);
 export interface SourceCompletionContext {
+  files?: string[];
+  /** Present with files. Only an explicit false rules out a partial listing. */
+  filesTruncated?: boolean;
+  headings?: { title: string; number?: string; file: string; line: number }[];
   bibliography: SourceCompletionBibEntry[];
   labels: SourceCompletionLabel[];
   macros: SourceCompletionMacro[];

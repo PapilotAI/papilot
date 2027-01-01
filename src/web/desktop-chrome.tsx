@@ -6,9 +6,13 @@ import type { TypelessStatus } from '../../desktop/typeless-control.ts';
 import type { WindowButton, WindowButtons } from '../../desktop/window-buttons.ts';
 import type {
   BrowserDownloadRecord,
+  BrowserFindOptions,
+  BrowserFindResult,
   BrowserPanelLayout,
+  BrowserShortcutEvent,
   BrowserTabAction,
   BrowserTabState,
+  BrowserZoomDirection,
   CreateTabOptions,
   ProjectBrowserSnapshot,
 } from '../../desktop/browser/types.ts';
@@ -41,6 +45,7 @@ declare global {
       takeNewPaper?(): Promise<{ id: string; version: string } | null>;
       onNewPaper?(listener: () => void): () => void;
       notify?(alert: { taskId: string | null; title: string; body: string; sound: boolean }): Promise<boolean>;
+      takeOpenTask?(): Promise<string | null>;
       onOpenTask?(listener: (taskId: string) => void): () => void;
       setZoom?(factor: number): void;
       onZoom?(listener: (direction: 'in' | 'out' | 'reset') => void): () => void;
@@ -52,6 +57,9 @@ declare global {
         closeTab(projectId: string, tabId: string): Promise<ProjectBrowserSnapshot>;
         navigate(projectId: string, tabId: string, address: string): Promise<BrowserTabState>;
         action(projectId: string, tabId: string, action: BrowserTabAction): Promise<BrowserTabState>;
+        find?(projectId: string, tabId: string, text: string, options?: BrowserFindOptions): Promise<number>;
+        stopFind?(projectId: string, tabId: string): Promise<void>;
+        setZoom?(projectId: string, tabId: string, zoom: number | BrowserZoomDirection): Promise<BrowserTabState>;
         setLayout(layout: BrowserPanelLayout): Promise<void>;
         downloads(projectId?: string): Promise<BrowserDownloadRecord[]>;
         controlState(projectId: string): Promise<BrowserControlSnapshot>;
@@ -70,6 +78,8 @@ declare global {
         onRevealTab(listener: (payload: { projectId: string; tabId: string }) => void): () => void;
         onCapturedResource?(listener: (payload: { projectId: string; tabId: string; capture: BrowserCapturedElement }) => void): () => void;
         onStartPicker?(listener: (payload: { projectId: string; tabId: string }) => void): () => void;
+        onFindResult?(listener: (result: BrowserFindResult) => void): () => void;
+        onShortcut?(listener: (event: BrowserShortcutEvent) => void): () => void;
       };
     };
   }

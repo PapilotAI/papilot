@@ -19,7 +19,9 @@ export interface CurrentChange {
 /** Asks the viewer for the change at a line (0-based) of a file, sent on the
  *  viewer's `window` by the workspace. */
 export const SELECT_SOURCE_EVENT = "papilot:review:select-source";
-export interface SelectSource { file: string; line: number }
+// Chat sends an exclusive end and cancels the event only on exact overlap.
+// Editor cursor tracking keeps the existing one-line proximity tolerance.
+export interface SelectSource { file: string; line: number; end?: number }
 
 /** The author asks to inspect or edit a change's source, sent on the viewer's
  *  `window` and cancelable: a workspace with its own editor cancels it and opens

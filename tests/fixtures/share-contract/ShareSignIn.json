@@ -1,0 +1,5 @@
+{
+  "authorizeUrl": "https://clerk.example.org/oauth/authorize",
+  "clientId": "share_viewer_client",
+  "scope": "openid profile email"
+}

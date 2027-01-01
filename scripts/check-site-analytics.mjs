@@ -44,7 +44,7 @@ try {
     'docs/paper-agent.md', 'docs/performance.md', 'docs/fine-grained-diff.md',
     'docs/readme/README.zh-CN.md', 'desktop/README.md', 'desktop/zotero-link.ts', 'i18n/README.md', '.github/workflows/release.yml', '.github/workflows/cdn.yml',
     'README.md', 'CHANGELOG.md', '.github/CONTRIBUTING.md', 'engine/docs/reference.md',
-    'src', 'public', 'i18n/config.json', 'i18n/languages.json',
+    'src', 'desktop/browser/types.ts', 'public', 'i18n/config.json', 'i18n/languages.json',
     'package.json', 'index.html', 'vite.config.ts', 'LICENSE', 'engine/src', 'engine/package.json',
     'examples/playground-paper', 'scripts/playground-assets.ts', 'scripts/licenses.ts',
     'scripts/build-site.mjs', 'scripts/site-i18n.mjs', 'scripts/site-analytics.mjs', 'scripts/site-blog.mjs', 'scripts/site-docs.mjs',
