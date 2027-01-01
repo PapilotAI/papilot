@@ -17,6 +17,9 @@ const current: LibraryPapers = { papers: new Map([['A', { id: 'A', name: 'First'
 
 function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-search-'));
+  // An idle search worker lets the process exit. The server's socket keeps it running.
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(alive));
   let runs = 0;
   const failed = new Set<string>();
   const open = () => new Library(dir, { findZotero: () => null, snapshots: {
