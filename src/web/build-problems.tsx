@@ -16,10 +16,15 @@ export function problemTitle(problem: BuildProblem) {
     case 'missing-file': return t('Missing file');
     case 'glyph': return t('Missing character');
     case 'overfull': return t('Line too wide by {amount}pt', { amount: problem.amount ?? 0 });
+    case 'local-file': return t('Compiled with a file that Git ignores');
+    case 'unsettled': return t('Papilot could not tell which files that Git ignores this paper reads, so this PDF may not be what your folder compiles to.');
     default: return problem.message;
   }
 }
-const hasKey = (problem: BuildProblem) => problem.key && ['reference', 'citation', 'label', 'missing-file', 'glyph'].includes(problem.kind);
+const hasKey = (problem: BuildProblem) => problem.key && ['reference', 'citation', 'label', 'missing-file', 'glyph', 'local-file'].includes(problem.kind);
+// What an agent can fix in the sources: not TeX's own remarks, nor what the
+// build says of the author's folder.
+const fixableProblem = (problem: BuildProblem) => !['other', 'local-file', 'unsettled'].includes(problem.kind);
 // Headings count like the badge: a label defined twice is one problem.
 const total = (list: BuildProblem[]) => { const counts = countProblems(list); return counts.errors + counts.warnings + counts.minor; };
 export const problemPlace = (problem: BuildProblem) => problem.file ? `${problem.file}${problem.line ? `:${problem.line}${problem.end ? `–${problem.end}` : ''}` : ''}` : '';
@@ -31,7 +36,7 @@ const agentText = (problem: BuildProblem) => {
   return `- ${place ? place + ' — ' : ''}${what}`;
 };
 export function fixRequest(problems: BuildProblem[], limit = 40) {
-  const chosen = problems.filter(problem => problem.kind !== 'other');
+  const chosen = problems.filter(fixableProblem);
   const lines = chosen.slice(0, limit).map(agentText);
   if (chosen.length > limit) lines.push(`- …and ${chosen.length - limit} more in the build log`);
   return `Fix these problems from the last compilation:\n${lines.join('\n')}`;
@@ -79,7 +84,7 @@ export const ProblemsButton = forwardRef<ProblemsHandle, {
     [t('Warnings'), problems.filter(problem => problem.severity === 'warning')],
   ];
   const minor = problems.filter(problem => problem.severity === 'minor');
-  const fixable = problems.filter(problem => problem.kind !== 'other');
+  const fixable = problems.filter(fixableProblem);
   const diagnosis = repair?.signature === signature ? repair.result : undefined;
   const saved = repair?.result?.kind === 'settings' && (repair.signature === signature || status !== 'failed');
   const repairError = repair?.signature === signature ? repair.error : undefined;

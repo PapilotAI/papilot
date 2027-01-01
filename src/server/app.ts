@@ -367,6 +367,9 @@ export async function buildApp(options: AppOptions) {
   // once through the event stream where there is one.
   const paperWatch = new PaperWatch({ check: (root, git) => manuscripts.observe(root, git), ignored: ignoredPaths });
   manuscripts.watching = root => paperWatch.generation(root);
+  manuscripts.expecting = (root, files) => paperWatch.expect(root, files);
+  // Uncommitted compares the working tree as the preview compiles it.
+  changes.localInputs = (...args) => manuscripts.comparisonInputs(...args);
   // A build started, showed a pass or ended, or notes changed: the event
   // stream says so at once, and the workspace state carries this count for
   // a view that reads the state instead.
@@ -377,7 +380,7 @@ export async function buildApp(options: AppOptions) {
   manuscripts.on('change', manuscriptChanged);
   app.addHook('onClose', async () => {
     paperWatch.close();
-    manuscripts.watching = undefined;
+    manuscripts.watching = manuscripts.expecting = undefined;
     manuscripts.off('change', manuscriptChanged);
     store.off('annotation', onAnnotation);
   });
@@ -2100,7 +2103,7 @@ export async function buildApp(options: AppOptions) {
   const listProjectFiles = async (id: string) => {
     const project = store.project(id);
     const [document, folders] = await Promise.all([manuscripts.document(project.id, project.path), repositoryFolders(project.path)]);
-    return { document: document ?? null, files: await repositoryFiles(project.path, document), folders };
+    return { document: document ?? null, files: await repositoryFiles(project.path, document, manuscripts.localFiles(project.id)), folders };
   };
   app.get<{ Params: { id: string } }>('/api/projects/:id/files', project(), async request => listProjectFiles(request.params.id));
   app.post<{ Params: { id: string }; Body: { query?: unknown; caseSensitive?: unknown } }>('/api/projects/:id/files/search', project(), async (request, reply) => {

@@ -1333,7 +1333,7 @@ export function ReviewApp({
     return () => {
       mixedGen.current++;
     };
-  }, [detail?.round, detail?.before, detail?.after]);
+  }, [detail?.round, detail?.before, detail?.after, detail?.renderJob]);
   useEffect(() => {
     if (!detail || changes || history || !live || previewing || detail.sourceOnly || detail.rendering) return;
     const gen = mixedGen.current;
@@ -1400,17 +1400,11 @@ export function ReviewApp({
     optionGen.current++;
     optionRequested.current.clear();
     setOptionBlocks({});
-    if (detail?.round !== undefined) {
-      const prefix = `${detail.round}:`;
-      setMore((prev) => {
-        const entries = Object.entries(prev).filter(([k]) => k.startsWith(prefix));
-        return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
-      });
-    }
+    setMore({});
     return () => {
       optionGen.current++;
     };
-  }, [detail?.round, detail?.before, detail?.after]);
+  }, [detail?.round, detail?.before, detail?.after, detail?.renderJob]);
   // The engine prepares an option's comparison while no build runs; one asked
   // for is not asked again while its block still displays that wording.
   const building = state?.job?.status === "queued" || state?.job?.status === "running";
@@ -3460,7 +3454,7 @@ export function ReviewApp({
                       </div>
                     )}
                     <ComparePages
-                      key={`${detail.round}:${detail.pdfBefore}:${detail.pdf}`}
+                      key={`${detail.round}:${detail.renderJob}:${detail.pdfBefore}:${detail.pdf}`}
                       active={compare}
                       restorePlace={linkedChange < 0}
                       before={detail.pdfBefore!}
@@ -3491,7 +3485,7 @@ export function ReviewApp({
                 )}
                 <Suspense fallback={compare ? null : <div className="paper-status" role="status"><div className="pulse" /></div>}>
                 <FullPaper
-                  key={`${placeKey}:pdf:${detail.round}:${detail.pdf}`}
+                  key={`${placeKey}:pdf:${detail.round}:${detail.renderJob}:${detail.pdf}`}
                   active={!compare}
                   url={detail.pdf!}
                   resource={resource}
