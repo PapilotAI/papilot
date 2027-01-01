@@ -518,9 +518,14 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       return hit ? openSource(hit.file, [hit.line, hit.line + 1]).then(source => ({ source })) : { source: null };
     }
     if (path === manuscript + '/source/place' && body === undefined) {
-      const place = query.get('key') === build.key && current() && sync
-        ? sync.place(query.get('file')!, Number(query.get('start')), Number(query.get('end')), Number(query.get('near'))) : null;
-      return { place };
+      if (query.get('key') !== build.key || !current()) return { place: null };
+      const file = query.get('file')!, revision = query.get('revision');
+      if (revision !== null) {
+        if (source(file).revision !== revision) return { place: null, stale: true };
+        // The bundled PDF ships without a SyncTeX map. Local builds provide one.
+        if (!sync && build.key === pdfKey) return { place: null, needsCompile: true };
+      }
+      return { place: sync?.place(file, Number(query.get('start')), Number(query.get('end')), Number(query.get('near'))) ?? null };
     }
     if (path === manuscript + '/problems' && body === undefined) return { status: build.status, key: build.key, failureId: build.failureId, problems, log: Boolean(playgroundLogUrl()) };
     if (body !== undefined) throw new PlaygroundDownloadRequired();

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { BuildProblem, ManuscriptBuild, ManuscriptProblems, SourceCompletionContext, SourceFile, SourcePlace, SourceSave, TaskSourceSave } from '../shared.ts';
+import type { BuildProblem, ManuscriptBuild, ManuscriptProblems, ProjectSearchHit, SourceCompletionContext, SourceFile, SourcePlace, SourceSave, TaskSourceSave } from '../shared.ts';
 import type { PdfHandle, PdfPassage, Rect, Target } from './pdf-view.tsx';
 import type { CurrentChange, ReviewChanges } from '../../engine/src/web/review-events.ts';
 import type { SourceCodeEditor } from './source-codemirror.ts';
+import { isMacPlatform } from './composer-dispatch.ts';
 import { Icon } from './icons.tsx';
 import { locale, t, tn } from './i18n.ts';
 import { browserStorage } from './storage.ts';
@@ -86,6 +87,8 @@ function readDraft(project: string, file: SourceFile): string | null {
   } catch { return null; }
 }
 
+export type SourceJump = (reader: PdfHandle) => void;
+
 interface Edit {
   // Where on the PDF the passage is, when it was picked there, and what of
   // it is highlighted: nothing once the author edits.
@@ -97,15 +100,15 @@ interface Edit {
   // The build of the last save, of `file`, recognized by the working tree it
   // compiles; `before` is the tree of the build shown when the save began,
   // and `since` when the file was written, by the server's clock.
-  compile?: { file: string; tree: string; before?: string; beforeFailure?: string; since: number; lines: Lines; state: 'building' | 'checking' | 'ready' | 'failed'; problems?: BuildProblem[]; others?: number };
+  compile?: { file: string; tree: string; before?: string; beforeFailure?: string; since: number; lines: Lines; state: 'building' | 'checking' | 'ready' | 'failed'; problems?: BuildProblem[]; fileErrorLines?: number[]; others?: number };
 }
 // What the editor shows next, once it holds the file: lines to scroll to and
 // mark, and lines to flash.
 // Lines to flash can still be on their way: they flash once known, unless
 // they turn out to be none.
-interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] | Promise<Lines[] | null> }
+interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; hit?: ProjectSearchHit; flash?: Lines[] | Promise<Lines[] | null> }
 
-export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, liveFile, liveAll, onProblems, onLine, onTaskSaved, onDockBack, review }: {
+export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, liveFile, liveAll, onProblems, onLine, onShowInPdf, onTaskSaved, onDockBack, review }: {
   api: Api; projectId: string;
   /** Edits this task's files, in its worktree, rather than the paper's. */
   taskId?: string;
@@ -120,6 +123,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   onProblems?: () => void;
   /** The author moved to a line (0-based) of the file, in the editor. */
   onLine?: (file: string, line: number) => void;
+  onShowInPdf?: (jump: SourceJump) => void;
   /** A task's file was saved: the review after the save, and the line (0-based) the author is at. */
   onTaskSaved?: (state: unknown, file: string, line: number) => void;
   /** The author moved a popped-out editor back to the main window. */
@@ -248,7 +252,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
 
   // The editor is created with its tab, and asks for whatever is current
   // through these, which change on every render.
-  const actions = useRef<{ save: () => void; escape: () => boolean; typed: () => void; settleTyping: () => void; flushDraft: () => void; line: (line: number) => void; sync: () => void }>({ save: () => {}, escape: () => false, typed: () => {}, settleTyping: () => {}, flushDraft: () => {}, line: () => {}, sync: () => {} });
+  const actions = useRef<{ save: () => void; forward?: () => void; escape: () => boolean; typed: () => void; settleTyping: () => void; flushDraft: () => void; line: (line: number) => void; sync: () => void }>({ save: () => {}, escape: () => false, typed: () => {}, settleTyping: () => {}, flushDraft: () => {}, line: () => {}, sync: () => {} });
   // One callback for the tab's whole life: a new one on each render would
   // make React detach and attach the editor every time.
   const mount = useRef((element: HTMLDivElement | null) => {
@@ -268,6 +272,11 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       editor.current = new SourceCodeEditor({
         parent: element, label: t('Edit source'),
         onChange: () => actions.current.typed(), onSave: () => actions.current.save(), onEscape: () => actions.current.escape(),
+        onShowInPdf: () => {
+          if (!actions.current.forward) return false;
+          actions.current.forward();
+          return true;
+        },
         onCursor: line => actions.current.line(line), onChangeBar: line => actions.current.line(line),
         onDecide: (changes, action) => reviewing.current?.decide(changes, action),
       });
@@ -306,6 +315,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       }
       draftPending.current = false;
     } else if (held.base !== file.base) view.setBase(file.base);
+    const compile = current.compile;
+    view.setProblems(compile?.state === 'failed' && compile.file === file.file
+      ? (compile.fileErrorLines ?? (compile.problems ?? []).flatMap(problem => problem.line ?? [])) : []);
     shown.current = file;
     shownScope.current = scope;
     view.setReadOnly(Boolean(current?.saving || file.readOnly));
@@ -314,8 +326,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const reveal = pending.current;
     if (reveal) {
       pending.current = null;
-      // A file just shown opens at the place; one already open glides there.
-      view.reveal(reveal.lines, { mark: reveal.mark, caret: reveal.caret, marks: reveal.marks, word: reveal.word, smooth: !loaded });
+      // Search jumps to the exact column, even deep in a wrapped line.
+      view.reveal(reveal.lines, { ...reveal, smooth: !loaded && !reveal.hit });
       if (reveal.caret) view.focus();
       // A glide to the place ends before the lines flash.
       const flash = reveal.flash, owner = request.current;
@@ -364,7 +376,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   }
   useEffect(showReview, [review?.changes]);
   actions.current.sync = sync;
-  useEffect(sync, [edit?.file, edit?.saving, tick]);
+  useEffect(sync, [edit?.file, edit?.saving, edit?.compile, tick]);
 
   // A click or selection on the PDF named a passage.
   // `shownKey` names the PDF the click was on, which may still be on screen
@@ -549,8 +561,45 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     if (unsaved() || latest.current?.saving || popout) return false;
     close(); return true;
   };
+  const [notice, setNotice] = useState('');
+  const forwardRequest = useRef(0);
+  const canLocate = onShowInPdf && edit?.state === 'ready' && openFile && /\.(?:tex|ltx)$/i.test(openFile) && !liveFile && !liveAll;
+  useEffect(() => { setNotice(''); }, [scope, openFile, build?.key, build?.status, edit?.saving]);
+
+  // SyncTeX describes the compiled files. Never save on a navigation command
+  // or use a draft's line numbers against the last successful PDF.
+  async function forwardSearch() {
+    const view = editor.current?.view, file = latest.current?.file;
+    if (!view || !file || !onShowInPdf) return;
+    const id = ++forwardRequest.current, owner = request.current;
+    if (unsaved()) return setNotice(t('Save this file before locating it in the compiled PDF.'));
+    if (saving.current || latest.current?.compile?.state === 'building' || build?.status === 'building')
+      return setNotice(t('Wait for the PDF to compile.'));
+    if (!build?.current || !build.key || build.status !== 'ready') return setNotice(t('Compile this paper first.'));
+    setNotice('');
+    const { doc, selection } = view.state, { from, to } = selection.main;
+    // Half-open lines. A selection ending at column zero excludes that line.
+    const start = doc.lineAt(from).number - 1, end = doc.lineAt(Math.max(from, to - 1)).number;
+    const near = latest.current?.anchor?.page ?? 0;
+    const current = () => id === forwardRequest.current && owner === request.current && currentScope.current === scope
+      && shownBuild.current?.key === build.key && shownBuild.current?.current === true && shownBuild.current.status === 'ready'
+      && latest.current?.file?.revision === file.revision && view === editor.current?.view
+      && view.state.doc === doc && view.state.selection.eq(selection) && !!actions.current.forward;
+    try {
+      const query = new URLSearchParams({ key: build.key, file: file.file, revision: file.revision, start: String(start), end: String(end), near: String(near) });
+      const { place, stale, needsCompile } = await api<{ place: SourcePlace | null; stale?: boolean; needsCompile?: boolean }>(`/projects/${projectId}/manuscript/source/place?${query}`);
+      if (!current()) return;
+      if (stale) return update(value => ({ ...value, error: t('No PDF position was found for these lines.') }));
+      if (needsCompile) return setNotice(t('Compile this paper first.'));
+      if (!place) return setNotice(t('No PDF position was found for these lines.'));
+      update(value => ({ ...value, anchor: { ...place, marks: [] } }));
+      onShowInPdf(reader => reader.showPlace(place.page, place.rect, { isCurrent: current, recordOnLoad: true }));
+    } catch (error) { if (current()) setNotice(message(error)); }
+  }
+  actions.current.forward = canLocate ? () => void forwardSearch() : undefined;
   const lineTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   actions.current.line = line => {
+    if (notice) setNotice('');
     const file = latest.current?.file?.file;
     clearTimeout(lineTimer.current);
     if (file && onLine) lineTimer.current = setTimeout(() => onLine(file, line), 120);
@@ -602,6 +651,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         draftPending.current = false;
         shown.current = saved;
         shownScope.current = scope;
+        if (compile) editor.current?.markCompileBase();
       }
       update(value => ({
         ...value,
@@ -724,14 +774,15 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const compile = latest.current?.compile;
     if (!compile || compile.tree !== tree || compile.lines[1] <= compile.lines[0]) return;
     const [start, end] = compile.lines, near = latest.current?.anchor?.page ?? 0;
-    const showing = () => latest.current?.file?.file === compile.file && latest.current?.compile?.tree === tree;
+    const beforeJump = forwardRequest.current;
+    const showing = () => beforeJump === forwardRequest.current && latest.current?.file?.file === compile.file && latest.current?.compile?.tree === tree;
     try {
       const { place } = await api<{ place: SourcePlace | null }>(`/projects/${projectId}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(compile.file)}&start=${start}&end=${end}&near=${near}`);
       if (!showing()) return;
       if (!place || !pdf?.current) { editor.current?.flash([[start, end]]); return; }
       const anchor = { page: place.page, rect: place.rect, marks: [] };
       update(value => ({ ...value, anchor }));
-      pdf.current.showPlace(place.page, place.rect, { keep: true });
+      pdf.current.showPlace(place.page, place.rect, { keep: true, isCurrent: showing });
       editor.current?.flash([[start, end]]);
     } catch { if (showing()) editor.current?.flash([[start, end]]); }
   }
@@ -742,14 +793,15 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     // Leave 'building' immediately so polling stops and duplicate fetches cannot start.
     update(value => value.compile?.tree === tree && value.compile.state === 'building' ? { ...value, compile: { ...value.compile, state: 'checking' } } : value);
     const file = compile.file, [start, end] = compile.lines;
-    let problems: BuildProblem[] = [], others = 0;
+    let problems: BuildProblem[] = [], fileErrorLines: number[] = [], others = 0;
     try {
       const errors = (await api<ManuscriptProblems>(`/projects/${projectId}/manuscript/problems`, undefined, undefined, 60000)).problems.filter(problem => problem.severity === 'error');
+      fileErrorLines = [...new Set(errors.filter(problem => problem.file === file && problem.line !== undefined).map(problem => problem.line!))];
       // A TeX error is often reported a line or two from its cause.
       problems = errors.filter(problem => problem.file === file && problem.line !== undefined && problem.line >= start - 1 && problem.line <= end + 2);
       others = errors.length - problems.length;
     } catch { /* The problem list stays one click away. */ }
-    update(value => value.compile?.tree === tree ? { ...value, compile: { ...value.compile, state: 'failed', problems, others } } : value);
+    update(value => value.compile?.tree === tree ? { ...value, compile: { ...value.compile, state: 'failed', problems, fileErrorLines, others } } : value);
   }
 
   function jump(line: number) {
@@ -795,7 +847,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     moved.current = popout;
     editor.current?.focus();
   }, [popout]);
-  const body = edit && <SourcePanel edit={edit} name={name} dirty={dirty} mount={mount} blocked={blocked} onClose={popout ? () => undefined : close}
+  const touchBar = useTouchBar() && !popout, mac = isMacPlatform();
+  const locate = canLocate && <button type="button" className="icon-button source-forward"
+    aria-label={t('Show LaTeX source in PDF')} aria-keyshortcuts={mac ? 'Meta+Shift+Enter' : 'Control+Shift+Enter'}
+    title={`${t('Show LaTeX source in PDF')} (${mac ? '⇧⌘Enter' : 'Ctrl+Shift+Enter'})`}
+    onClick={() => void forwardSearch()}><Icon name="target" size={16}/></button>;
+  const body = edit && <SourcePanel touchBar={touchBar} locate={locate} notice={notice} edit={edit} name={name} dirty={dirty} mount={mount} blocked={blocked} onClose={popout ? () => undefined : close}
     onSave={() => void save()} onReload={() => void reload()} onJump={jump} onProblems={onProblems ?? (() => undefined)}/>;
   const dockBack = (focusMain = false) => { actions.current.flushDraft(); setPopout(null); if (focusMain) { onDockBack?.(); window.focus(); } };
   const portal = edit && popout ? createPortal(<div className="popout-source">
@@ -803,25 +860,28 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       <Icon name="toolSource" size={14}/>
       <span className="popout-source-file" title={edit.file?.file}>{edit.file?.file || name}</span>
       {(dirty || edit.saving) && <span className="popout-source-dirty" title={t('Unsaved')}/>}
+      {locate}
       <button type="button" className="button ghost compact" onClick={() => dockBack(true)}>{t('Move back to the main window')}</button>
     </header>
     {body}
   </div>, popout.root) : null;
   return {
     open, follow, close, editing: Boolean(edit),
+    cancelForwardSearch: () => { forwardRequest.current++; },
     building: edit?.compile?.state === 'building',
     draft: draft ? { ...draft, building: Boolean(edit?.saving || edit?.compile?.state === 'building') } : null,
     /** Opens a file at lines, with `marks` within them standing out and flashing. */
     reveal: (file: string, lines: Lines, marks: Lines[], round?: number) => void openAt(file, { lines, mark: marking, caret: true, marks, flash: marks }, round),
     /** Opens a file at its start, or keeps the one open where it is; at a
-     *  line (0-based), shows that line. */
-    openFile: (file: string, line?: number) => {
-      if (line !== undefined) void openAt(file, { lines: [line, line + 1], mark: false, caret: true, flash: [[line, line + 1]] });
+     *  line (0-based), shows that line. A search hit selects just its text. */
+    openFile: (file: string, line?: number, hit?: ProjectSearchHit) => {
+      if (hit) void openAt(file, { lines: [hit.line, hit.line + 1], mark: false, caret: true, hit });
+      else if (line !== undefined) void openAt(file, { lines: [line, line + 1], mark: false, caret: true, flash: [[line, line + 1]] });
       else if (latest.current?.file?.file !== file || latest.current.state !== 'ready') void openAt(file, { lines: [0, 1], mark: false, caret: true });
     },
     passage: edit?.anchor ? { page: edit.anchor.page, marks: edit.anchor.marks } as PdfPassage : undefined,
     // The tab names the file, with a dot while there are unsaved changes.
-    tab: edit ? { file: edit.file?.file || '', name, dirty, saving: Boolean(edit.saving) } : null,
+    tab: edit ? { file: edit.file?.file || '', name, dirty, saving: Boolean(edit.saving), action: !touchBar && !popout && locate } : null,
     panel: edit ? popout ? <section className="source-panel source-panel-away" aria-label={t('Edit source')}>
         <p className="source-panel-message">{t('This file is open in a separate window.')}</p>
         <div className="source-panel-away-actions">
@@ -850,25 +910,27 @@ function useTouchBar() {
   return matches;
 }
 
-function SourcePanel({ edit, name, dirty, mount, blocked, onClose, onSave, onReload, onJump, onProblems }: {
+function SourcePanel({ edit, name, dirty, touchBar, locate, notice, mount, blocked, onClose, onSave, onReload, onJump, onProblems }: {
   /** The browser refused the editor's own window. */
   blocked: boolean;
   name: string;
-  edit: Edit; dirty: boolean;
+  edit: Edit; dirty: boolean; touchBar: boolean; locate: React.ReactNode; notice: string;
   mount: (element: HTMLDivElement | null) => void;
   onClose: () => void; onSave: () => void; onReload: () => void;
   onJump: (line: number) => void; onProblems: () => void;
 }) {
-  const file = edit.file, compile = edit.compile, touchBar = useTouchBar();
+  const file = edit.file, compile = edit.compile;
   return <section className="source-panel" aria-label={t('Edit source')} data-state={edit.state} data-readonly={file?.readOnly || undefined}
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !dirty && !edit.saving) { event.preventDefault(); onClose(); }
     }}>
     {file && touchBar && <header className="source-panel-bar">
       <span className="source-panel-file" title={file.file}>{name}</span>
+      {locate}
       {!file.readOnly && <button type="button" className="button primary compact source-panel-save" disabled={!dirty || Boolean(edit.saving)} aria-busy={Boolean(edit.saving) || undefined} onClick={onSave}>{edit.saving ? t('Saving…') : t('Save')}</button>}
       <button type="button" className="icon-button source-panel-close" aria-label={t('Close')} title={t('Close')} onClick={onClose}><Icon name="close" size={16}/></button>
     </header>}
+    {notice && <p className="source-panel-note" role="status">{notice}</p>}
     {file?.readOnly && <p className="source-panel-note" role="status">{t('Read-only')}</p>}
     {file?.drifted && <p className="source-panel-note">{t('This passage changed after the PDF was compiled. It is shown as it is now.')}</p>}
     {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No source was found here. Click a line of text instead.')}</p>}

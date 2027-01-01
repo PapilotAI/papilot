@@ -774,6 +774,11 @@
     "textHash": "d9bb76b6cbb800ca0be825e7474f60210cd0795f792d41cef93fb1316e35c14b",
     "model": "gemini-4-argon-medium"
   },
+  "Invalid case sensitivity.": {
+    "revision": "dfb50d1397d3c3277025b89701b717dce7cb1df71f63087b10e5be365707af47",
+    "textHash": "0cecb79883085093c1049609cfb7f12c011cb16ae03032f96e255382f4606bb5",
+    "model": "codex"
+  },
   "Invalid development revision.": {
     "revision": "cc024c4e18e7d0d55d0cdae9b7b74d7ae5a3d350641d2cb42448bb87475c0b11",
     "textHash": "4c608702e4f8cfd02dff8d77400ded977f594e13aae333d09ca4a58647b6402a",
@@ -2045,6 +2050,11 @@
     "revision": "2f0a51bb1f6173f6573bf8d83031f18e269327e1b5c9b4a9a4a0de9863e3ab31",
     "textHash": "983c501b4e71dfa8fdfcdd53e9568fad7ba27386cab264e84408df01134a37b9",
     "model": "gemini-4-argon-medium"
+  },
+  "This document was removed or moved.": {
+    "revision": "a5b96bc5d87ccbabff5be0d2d35a2189b3e79eded715e86e76c1210d9247d8b1",
+    "textHash": "36f1eaf2c669cdf4fbac44277d0622611394c667517dd196d6ef9a682b4f6230",
+    "model": "gemini-4-neon-medium"
   },
   "This edit ID was already used for another edit.": {
     "revision": "cde06fea40dbb1eae9919ea12ba12be6e780f88bca42576c2b6dc800578cad56",

@@ -198,7 +198,7 @@ export async function placeSource(manuscripts: Manuscripts, projectId: string, k
 /** Use the same mapping for manuscript previews and task review builds. An
  *  editor can require that its on-disk source still matches the build. The
  *  PDF reader places the lines, off the server's event loop. */
-export async function placeCompiledSource(reader: { placePassage(request: PassageRequest): Promise<SourcePlace | null> }, build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string): Promise<{ place: SourcePlace | null; stale?: true; markdown?: true }> {
+export async function placeCompiledSource(reader: { placePassage(request: PassageRequest): Promise<SourcePlace | null> }, build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string, expectedRevision?: string): Promise<{ place: SourcePlace | null; stale?: true; markdown?: true }> {
   const name = fileName(file), from = lineNumber(start), to = Math.max(from + 1, lineNumber(end));
   const relative = path.posix.relative(build.sourceDir || '.', name);
   if (!relative || relative === '..' || relative.startsWith('../')) return { place: null };
@@ -208,9 +208,13 @@ export async function placeCompiledSource(reader: { placePassage(request: Passag
   if (!fs.existsSync(input)) return { place: null };
   if (worktree) {
     const { safePath } = await engine();
-    const [saved, compiled] = await Promise.all([fs.promises.readFile(safePath(worktree, name)), fs.promises.readFile(safePath(build.root, relative))]);
+    // A file Git ignores is compiled from the author's folder: the worktree has none.
+    const [saved, compiled] = await Promise.all([fs.promises.readFile(safePath(worktree, name)).catch(() => null), fs.promises.readFile(safePath(build.root, relative))]);
     // The build compiled Git's text, which may differ from the worktree in line endings alone.
-    if (!sameText(saved, compiled)) return { place: null, stale: true };
+    // An editor that kept a draft while an external edit compiled may still
+    // be showing an older revision even after the draft was undone.
+    if (!saved || (expectedRevision !== undefined && revision(saved) !== expectedRevision) || !sameText(saved, compiled))
+      return { place: null, stale: true };
     if (markdown) return { place: null, markdown: true };
   }
   // A long passage asks SyncTeX about a sample of its lines.

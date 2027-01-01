@@ -321,6 +321,7 @@ test('the editable tour starts clean, saves against HEAD and resets drafts and P
   assert.equal(original.base, original.text);
   assert.deepEqual(await api(edit + '/locate', note), { source: null });
   assert.deepEqual(await api(edit + '/place?key=paper-hash&file=main.tex&start=0&end=1'), { place: null });
+  assert.deepEqual(await api(edit + '/place?key=paper-hash&file=main.tex&start=0&end=1&revision=' + original.revision), { place: null, needsCompile: true });
   const text = original.text.replace('The author decides.', 'The author chooses.');
   const line = text.split('\n').indexOf('The author chooses.');
   const saved = await api<SourceSave>(edit, { ...original, text });
@@ -333,6 +334,9 @@ test('the editable tour starts clean, saves against HEAD and resets drafts and P
   assert.equal(built.build.tree, saved.tree);
   assert.equal(built.build.current, true);
   assert.equal(built.build.key, 'compiled');
+  const position = edit + '/place?key=compiled&file=main.tex&start=0&end=1&revision=';
+  assert.deepEqual(await api(position + original.revision), { place: null, stale: true });
+  assert.deepEqual(await api(position + saved.source.revision), { place: null });
   assert.deepEqual(built.annotations.find(note => note.id === 'note-claim'), before.annotations.find(note => note.id === 'note-claim'));
   const reloaded = createPlaygroundData(storage, 'test', 'paper-hash', pages);
   assert.equal((await reloaded<SourceFile>(edit + '?file=main.tex')).text, text);

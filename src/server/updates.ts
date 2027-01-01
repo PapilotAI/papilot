@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { devRevision, managedInstall, newerVersion, readJson, stableVersion, writeJson } from '../../bin/installation.mjs';
 import { importLoader } from '../../bin/agent-paths.mjs';
 import {
+  DESKTOP_CDN_RELEASES,
   DESKTOP_RELEASES,
   MAX_INSTALLER_BYTES,
   UpdateCanceledError,
@@ -16,7 +17,7 @@ import {
 import { download, installLayer, installRelease, loaderFor, npmCli, type DesktopLayer, type LayerInstallOptions } from './update-install.ts';
 import type { DesktopUpdateMode, UpdateChannel, UpdateProgress, UpdateStatus } from '../shared.ts';
 
-export { DESKTOP_RELEASES } from '../../bin/update-download.mjs';
+export { DESKTOP_CDN_RELEASES, DESKTOP_RELEASES } from '../../bin/update-download.mjs';
 
 const activePhases = new Set(['installing', 'waiting', 'restarting']);
 const managedError = (method: 'nix' | 'managed') => new Error(method === 'nix' ? 'Updates are managed by Nix.' : 'Updates are managed outside Papilot.');
@@ -46,14 +47,27 @@ export const latestRelease = async (channel: UpdateChannel = 'stable', fetcher =
 // Nightly builds of main replace the assets of this one prerelease.
 export const DESKTOP_DEV_TAG = 'desktop-dev';
 // Release downloads, not the rate-limited REST API. The smoke test serves
-// them locally.
+// them locally. Stable desktop releases use cdn.papilot.ai/releases first and
+// fall back to GitHub Releases when the CDN is unavailable or lacks a file.
+const DESKTOP_MANIFEST_TIMEOUT_MS = 10_000;
 const desktopDownloads = () => (process.env.PAPILOT_DESKTOP_UPDATE_SOURCE ? process.env.PAPILOT_DESKTOP_UPDATE_SOURCE.replace(/\/+$/, '') + '/PapilotAI/papilot/releases' : DESKTOP_RELEASES);
+const useDesktopCdn = (channel: UpdateChannel) => channel === 'stable' && !process.env.PAPILOT_DESKTOP_UPDATE_SOURCE;
+
+function releaseAssetUrls(tag: string, name: string, mirror: boolean, preferCdn: boolean): { url: string; fallbackUrls?: string[] } {
+  const github = `${desktopDownloads()}/download/${tag}/${name}`;
+  if (!mirror) return { url: github };
+  const cdn = `${DESKTOP_CDN_RELEASES}/${tag}/${name}`;
+  return preferCdn
+    ? { url: cdn, fallbackUrls: [github] }
+    : { url: github, fallbackUrls: [cdn] };
+}
 
 export interface DesktopInstallerAsset {
   assetKey: DesktopAssetKey;
   version: string;
   name: string;
   url: string;
+  fallbackUrls?: string[];
   size: number;
   sha256: string;
 }
@@ -69,17 +83,26 @@ export interface DesktopReleaseHost {
   directAssetKey?: DesktopAssetKey | null;
 }
 
-function manifestAsset(manifest: any, assetKey: DesktopAssetKey | null | undefined, tag: string, version: string): DesktopInstallerAsset | undefined {
+function manifestAsset(
+  manifest: any,
+  assetKey: DesktopAssetKey | null | undefined,
+  tag: string,
+  version: string,
+  mirror: boolean,
+  preferCdn: boolean,
+): DesktopInstallerAsset | undefined {
   if (!assetKey || !manifest?.assets || typeof manifest.assets !== 'object') return undefined;
   const entry = manifest.assets[assetKey];
-  if (!entry || !validDesktopAssetName(entry.name, assetKey)
+  const expectedStableName = stableVersion(version) ? desktopAssetFilename(version, assetKey) : null;
+  const validName = expectedStableName ? entry?.name === expectedStableName : validDesktopAssetName(entry?.name, assetKey);
+  if (!entry || !validName
     || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > MAX_INSTALLER_BYTES
     || typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) return undefined;
   return {
     assetKey,
     version,
     name: entry.name,
-    url: `${desktopDownloads()}/download/${tag}/${entry.name}`,
+    ...releaseAssetUrls(tag, entry.name, mirror, preferCdn),
     size: entry.size,
     sha256: entry.sha256,
   };
@@ -93,39 +116,66 @@ export async function latestDesktopRelease(
   channel: UpdateChannel = 'stable',
   fingerprint = '',
   host?: DesktopReleaseHost,
+  signal?: AbortSignal,
 ): Promise<DesktopRelease | null> {
   const folder = channel === 'dev' ? `download/${DESKTOP_DEV_TAG}` : 'latest/download';
+  const mirror = useDesktopCdn(channel);
+  const manifestTimeouts = {
+    timeoutMs: DESKTOP_MANIFEST_TIMEOUT_MS,
+    connectTimeoutMs: DESKTOP_MANIFEST_TIMEOUT_MS,
+    stallTimeoutMs: DESKTOP_MANIFEST_TIMEOUT_MS,
+    signal,
+  };
   let manifest: any;
-  try {
-    const bytes = await download(`${desktopDownloads()}/${folder}/desktop.json`, fetcher, 128 * 1024, true);
-    if (!bytes) return null;
-    manifest = JSON.parse(bytes.toString('utf8'));
-  } catch { throw new Error('Could not check for updates.'); }
+  let fromCdn = false;
+  if (mirror) {
+    try {
+      const bytes = await download(`${DESKTOP_CDN_RELEASES}/latest/desktop.json`, fetcher, 128 * 1024, false, manifestTimeouts);
+      manifest = JSON.parse(bytes.toString('utf8'));
+      fromCdn = true;
+    } catch (error) {
+      if (signal?.aborted || isUpdateCanceled(error)) throw new UpdateCanceledError();
+      try {
+        const bytes = await download(`${desktopDownloads()}/${folder}/desktop.json`, fetcher, 128 * 1024, true, manifestTimeouts);
+        if (!bytes) return null;
+        manifest = JSON.parse(bytes.toString('utf8'));
+      } catch (fallbackError) {
+        if (signal?.aborted || isUpdateCanceled(fallbackError)) throw new UpdateCanceledError();
+        throw new Error('Could not check for updates.');
+      }
+    }
+  } else {
+    try {
+      const bytes = await download(`${desktopDownloads()}/${folder}/desktop.json`, fetcher, 128 * 1024, true, manifestTimeouts);
+      if (!bytes) return null;
+      manifest = JSON.parse(bytes.toString('utf8'));
+    } catch (error) {
+      if (signal?.aborted || isUpdateCanceled(error)) throw new UpdateCanceledError();
+      throw new Error('Could not check for updates.');
+    }
+  }
   const version = manifest?.version;
   if (manifest?.format !== 1 || (channel === 'dev' ? !devRevision(version) : !stableVersion(version))) throw new Error('Invalid release information.');
   const tag = channel === 'dev' ? DESKTOP_DEV_TAG : `v${version}`, layer = manifest.layer;
   const usable = fingerprint && manifest.fingerprint === fingerprint && typeof layer?.name === 'string' && /^papilot-app-[\w.-]+\.tgz$/.test(layer.name)
     && Number.isSafeInteger(layer.size) && layer.size > 0 && /^[a-f0-9]{64}$/.test(layer.sha256);
-  const installer = manifestAsset(manifest, host?.assetKey, tag, version);
+  const installer = manifestAsset(manifest, host?.assetKey, tag, version, mirror, fromCdn);
   const releasePage = `${DESKTOP_RELEASES}/tag/${tag}`;
   const directKey = host?.directAssetKey || host?.assetKey || null;
-  const directAsset = directKey ? manifestAsset(manifest, directKey, tag, version) : undefined;
-  const legacyDevName = !directAsset && directKey && Array.isArray(manifest.installers)
+  const directAsset = directKey ? manifestAsset(manifest, directKey, tag, version, mirror, fromCdn) : undefined;
+  const legacyDevName = channel === 'dev' && !directAsset && directKey && Array.isArray(manifest.installers)
     ? manifest.installers.find((entry: unknown): entry is string => validDesktopAssetName(entry, directKey))
     : undefined;
   const derivedName = !directAsset && !legacyDevName && directKey && channel === 'stable' ? desktopAssetFilename(version, directKey) : null;
-  const directDownloadUrl = directAsset
-    ? `${DESKTOP_RELEASES}/download/${tag}/${directAsset.name}`
-    : legacyDevName
-      ? `${DESKTOP_RELEASES}/download/${tag}/${legacyDevName}`
-      : derivedName
-        ? `${DESKTOP_RELEASES}/download/${tag}/${derivedName}`
-        : releasePage;
+  const directName = directAsset?.name || legacyDevName || derivedName;
+  const directDownloadUrl = directName
+    ? (fromCdn && mirror ? `${DESKTOP_CDN_RELEASES}/${tag}/${directName}` : `${DESKTOP_RELEASES}/download/${tag}/${directName}`)
+    : releasePage;
   return {
     version,
     downloadUrl: directDownloadUrl,
     ...(directDownloadUrl !== releasePage ? { releaseNotesUrl: releasePage } : {}),
-    ...(usable ? { layer: { url: `${desktopDownloads()}/download/${tag}/${layer.name}`, size: layer.size, sha256: layer.sha256 } } : {}),
+    ...(usable ? { layer: { ...releaseAssetUrls(tag, layer.name, mirror, fromCdn), size: layer.size, sha256: layer.sha256 } } : {}),
     ...(installer ? { installer } : {}),
   };
 }
@@ -149,7 +199,7 @@ interface Options {
   desktopInstaller?: DesktopInstallerBridge;
   initialInstallerError?: string;
   initialInstallerResult?: { phase: 'updated' | 'failed'; version?: string | null; error?: string | null };
-  latestDesktop?: (channel: UpdateChannel) => Promise<DesktopRelease | null>;
+  latestDesktop?: (channel: UpdateChannel, signal?: AbortSignal) => Promise<DesktopRelease | null>;
   installLayer?: (data: string, version: string, layer: DesktopLayer, bundle: { root: string; fingerprint: string }, fetcher?: typeof fetch, options?: LayerInstallOptions) => Promise<string>;
   root: string; data: string; version: string; port: number;
   busy: () => boolean; shutdown: () => void;
@@ -364,8 +414,8 @@ export class Updates {
     }
     return this.options.desktopHost;
   }
-  private desktopRelease(channel: UpdateChannel) {
-    return (this.options.latestDesktop || (channel => latestDesktopRelease(fetch, channel, this.options.bundle?.fingerprint, this.desktopHost())))(channel);
+  private desktopRelease(channel: UpdateChannel, signal?: AbortSignal) {
+    return (this.options.latestDesktop || ((selected, activeSignal) => latestDesktopRelease(fetch, selected, this.options.bundle?.fingerprint, this.desktopHost(), activeSignal)))(channel, signal);
   }
   // A retry after a restart finds the release again; the check that offered it
   // happened in the previous process.
@@ -373,7 +423,7 @@ export class Updates {
     const bundle = this.options.bundle!;
     if (version === bundle.version) return { prepared: { root: bundle.root } };
     let release = this.target;
-    if (release?.version !== version) release = await this.desktopRelease(this.channel);
+    if (release?.version !== version) release = await this.desktopRelease(this.channel, signal);
     if (signal.aborted || gen !== this.installGeneration) throw new UpdateCanceledError();
     if (release?.version === version) {
       this.target = release;

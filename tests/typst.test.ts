@@ -586,10 +586,12 @@ test('Manuscripts.start exposes typst.log for successful Typst builds and omits 
   fs.writeFileSync(path.join(buildDir, 'typst.log'), `main.typ:2:1: warning: unknown font family in ${buildDir}/src\n`);
 
   const manuscripts = new Manuscripts();
+  // A finished build of the folder, compiled with no files that Git ignores.
+  const local = (build: Record<string, unknown>) => ({ build, error: null, locals: { id: '', files: [] }, lookups: null, settled: true, names: [], current: '' });
   try {
     (manuscripts as any).start('typst-proj', dir, 'tree-1', undefined, false, {
       project: { format: 'typst', source_dir: '', main: 'main.typ' },
-      result: { key: 'k-typst', tree: 'tree-1', targets: ['full'], root: srcDir, cwd: srcDir, pdf, seconds: 0.1, warnings: [] },
+      local: local({ key: 'k-typst', tree: 'tree-1', targets: ['full'], root: srcDir, cwd: srcDir, pdf, seconds: 0.1, warnings: [] }),
       pages: [{ width: 612, height: 792 }],
     });
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -604,7 +606,7 @@ test('Manuscripts.start exposes typst.log for successful Typst builds and omits 
     fs.writeFileSync(mdFile, '# Secret draft\n');
     (manuscripts as any).start('md-proj', dir, 'tree-2', undefined, false, {
       project: { format: 'markdown', source_dir: '', main: 'essay.md' },
-      result: { key: 'k-md', tree: 'tree-2', targets: ['full'], root: srcDir, cwd: srcDir, pdf: mdFile, seconds: 0, warnings: [] },
+      local: local({ key: 'k-md', tree: 'tree-2', targets: ['full'], root: srcDir, cwd: srcDir, pdf: mdFile, seconds: 0, warnings: [] }),
       pages: [],
     });
     await new Promise(resolve => setTimeout(resolve, 50));

@@ -2055,15 +2055,17 @@ test("full-paper review keeps text layers and selections intact across unchanged
   const bytes = pdfBytes([
     "BT /F1 12 Tf 60 520 Td (Unchanged passage before any edits on this page.) Tj ET\n",
   ]);
-  let stateRequests = 0;
+  let stateRequests = 0, renderJob = "original";
   await page.route("**/poll-fixture/paper.pdf", async (route) => {
-    await route.fulfill({ body: bytes, contentType: "application/pdf" });
+    const body = renderJob === "original" ? bytes : pdfBytes(["BT /F1 12 Tf 60 520 Td (Regenerated figure.) Tj ET\n"]);
+    await route.fulfill({ body, contentType: "application/pdf" });
   });
   await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
     const detail = (await (await route.fetch()).json()) as RoundDetail;
     await route.fulfill({
       json: {
         ...detail,
+        renderJob,
         pdf: "/poll-fixture/paper.pdf",
         passes: undefined,
       },
@@ -2072,7 +2074,7 @@ test("full-paper review keeps text layers and selections intact across unchanged
   await page.route(/\/api\/tasks\/tighten-design\/state(\?.*)?$/, async (route) => {
     stateRequests++;
     const response = await route.fetch();
-    await route.fulfill({ response });
+    await route.fulfill({ response, json: { ...(await response.json()), renderJob } });
   });
   await page.goto("/?task=tighten-design");
   const firstSpan = page
@@ -2111,6 +2113,13 @@ test("full-paper review keeps text layers and selections intact across unchanged
   const currentSelection = await page.evaluate(() => getSelection()?.toString() ?? "");
   expect(removed).toBe(0);
   expect(currentSelection).toBe(initialSelection);
+
+  // A local figure can change while the round, revision and PDF URL stay
+  // the same. No poll saw an intermediate pending state.
+  renderJob = "republished";
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(".paper-slice .textLayer").filter({ hasText: "Regenerated" }).first()).toBeVisible({ timeout: 10000 });
+  await expect(firstSpan).toHaveCount(0);
 });
 
 test("side-by-side fit page handles a deleted cover page and a taller Before page", async ({ page }) => {

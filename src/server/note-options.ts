@@ -103,10 +103,9 @@ export async function noteOptionContext(store: Store, task: Task, key: string, c
   const notes = await taskNoteResults(task, store.items(task.id), store.runs().filter(run => run.taskId === task.id), client);
   const note = notes.find(note => note.key === key);
   if (!note?.round || !note.changes.length) throw new Error('This note has no linked changes.');
-  const [detail, state] = await Promise.all([
-    readRound(client, task, note.round),
-    client.get<{ decisions: Record<string, string>; variants?: Record<string, string>; variantSpans?: Record<string, [number, number]>; latest: number; closed: boolean }>(`${taskRoute(task.name)}/state?round=${note.round}`),
-  ]);
+  const state = await client.get<{ decisions: Record<string, string>; variants?: Record<string, string>; variantSpans?: Record<string, [number, number]>; latest: number; closed: boolean; renderJob?: string }>(`${taskRoute(task.name)}/state?round=${note.round}`);
+  const detail = await readRound(client, task, note.round, undefined, state.renderJob);
+  if (state.renderJob && detail.renderJob !== state.renderJob) throw new Error('The review changed. Reload the options.');
   const ids = new Set(note.changes.filter(change => change.round === note.round).flatMap(change => change.units)), units = detail.units.filter(unit => ids.has(unit.id));
   let locked: string | undefined;
   if (note.round !== state.latest || state.closed) locked = 'Options are available on the latest open review.';
@@ -177,7 +176,10 @@ export async function noteOptionContext(store: Store, task: Task, key: string, c
   }
   const choices = cached?.options.filter(option => option.id === 'current' || (option.id !== 'latest' && typeof option.reason === 'string' && option.reason.trim())) || [current];
   const rejected = Object.keys(state.decisions).filter(id => state.decisions[id] === 'rejected').sort();
-  const comparisonKey = createHash('sha256').update(JSON.stringify([detail.after, rejected])).digest('hex');
+  // Republishing with a regenerated figure keeps both the revision and the round.
+  // A pending render can still show strips from the previous job. Do not
+  // reuse them once this job's own comparison arrives.
+  const comparisonKey = createHash('sha256').update(JSON.stringify([detail.after, rejected, detail.renderJob, detail.rendering])).digest('hex');
   const options: NoteOptions = { before: Object.fromEntries(units.map(unit => [unit.id, unit.old_text])), round: note.round, key, comparisonKey, ...selectedNoteOptions(choices.length ? choices : [current], actual), ...(locked ? { locked } : {}) };
   return { note, notes, units, options, detail, rejected };
 }
