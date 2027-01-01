@@ -6,6 +6,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Search the desktop browser with **⌘F** / **Ctrl+F**. Press **Enter** or **Shift+Enter** to move between matches and **Esc** to return to the toolbar. Use the **View** menu or **⌘** / **Ctrl** with **+**, **−** or **0** to zoom or reset just the current tab.
+- Papilot keeps the computer awake while tasks and builds run and allows idle sleep again after a minute without active work.
 - Find and replace in LaTeX, Typst and Markdown source with a compact toolbar above the editor, a live match count and optional case, whole-word and regular expression matching.
 - Run tasks on **omp** ([oh-my-pi](https://omp.sh)) with your own omp providers, models, skills and settings: install omp, sign in with `/login`, then reconnect in **Settings → Agents** (`PAPILOT_OMP_BIN` overrides the executable). Permissions offer **Supervised** (ask before file changes and commands), **Default** (ask before commands) and **YOLO** (the default for new tasks). omp runs editing tasks only; `/ai-review`, other read-only helpers and Collaboration mode use other connected agents. ([#541](https://github.com/PapilotAI/papilot/issues/541))
 - Search saved source files across a project from the command palette, **Files** or `⌘⇧F` / `Ctrl+Shift+F`. Reopen the search to resume at the last match.
@@ -14,9 +16,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
-- Let the computer sleep again after a failed task deletion, an unconfirmed review action or a WSL backend replacement. A delayed desktop notification also respects a task you selected during startup.
-- In the desktop browser, keep Reload clear at minimum panel width, clear Find results on reload and search the entire query even when it exceeds 500 characters.
-- Press **Esc** from any Find control to close the bar and return focus to the browser toolbar so shortcuts keep working.
+- Clicking a desktop notification opens its task even when the window is still starting up. If you choose another task or document in the meantime, Papilot keeps your selection.
 - With `latexmk` on TeX Live, LaTeX papers now compile with matching local files that Git ignores, including PDF figures, generated source files and private bibliographies. **Files** marks these inputs with a laptop icon and **Compilation Problems** lists them. The preview recompiles when an input changes. Task reviews, **Uncommitted** and version comparisons use today’s copies, including figures referenced by only one version. Publishing a task again refreshes its review after a local file changes. MiKTeX and the experimental PhiTeX compiler do not report their file searches. ([#518](https://github.com/PapilotAI/papilot/issues/518))
 - The desktop source editor now shows Git changes, search matches and compile errors in a single scrollbar. The thumb appears on hover or scroll, and untracked files no longer show a full column of green marks. Windows line endings no longer cause unchanged lines to appear modified. ([#557](https://github.com/PapilotAI/papilot/issues/557))
 - Click the model button again or click inside the review pane to dismiss the model picker. The same click can still interact with the review. ([#550](https://github.com/PapilotAI/papilot/issues/550))
