@@ -479,7 +479,7 @@ try {
     await button('Remove from Papilot', dialog).click();
     await dialog.waitFor({ state: 'hidden' });
   };
-  assert.equal(await page.locator('.sidebar .manuscript-link, .sidebar .references-link, .sidebar .git-link, .repo-files-anchor').count(), 0);
+  await page.waitForFunction(() => !document.querySelector('.sidebar .manuscript-link, .sidebar .references-link, .sidebar .git-link, .repo-files-anchor'));
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
   await palette.getByText('Open Library', { exact: true }).waitFor();
   assert.equal(await palette.getByText(/Open (Manuscript|source editor|References)/).count(), 0);

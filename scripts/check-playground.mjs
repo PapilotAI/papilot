@@ -732,10 +732,10 @@ try {
     tab.on('response', response => { if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`); });
     await mockCompiler(tab);
     await tab.goto(origin + '/demo');
-    await expect(tab.locator('.view-selector')).toContainText('Nouvelle tâche');
+    await expect(tab.locator('.manuscript-view-selector')).toContainText('Nouvelle tâche');
     await tab.locator('.note-tag[data-note="note-quick"]').click();
     await tab.locator('.note-send').click();
-    await expect(tab.locator('.view-selector .view-count')).toBeVisible();
+    await expect(tab.locator('.manuscript-view-selector .view-count')).toBeVisible();
     await tab.locator('.compile-button').click();
     await expect.poll(() => tab.frame({ url: compilerUrl })?.evaluate(() => Boolean(window.request))).toBe(true);
     await tab.frame({ url: compilerUrl }).evaluate(() => jobs.get(request.id).progress('download', 100));
