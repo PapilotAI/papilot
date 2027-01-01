@@ -1,6 +1,6 @@
-// Render the editable SVGs and package the legacy macOS icon, the web favicon
-// and the home-screen icon. Requires macOS, Google Chrome, and the Playwright
-// dependency installed by setup:review.
+// Render the editable SVGs and package the legacy macOS icon, the web favicon,
+// the home-screen icon and the installed web app icons. Requires macOS, Google
+// Chrome, and the Playwright dependency installed by setup:review.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,20 +23,22 @@ try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 1024 }, deviceScaleFactor: 1 });
   await page.setContent('<html><body style="margin:0;background:transparent"></body></html>');
   // Draws each SVG in turn over the whole canvas, or only the 100..924 tile
-  // when crop is set, and returns the PNG.
-  const render = async (sources, size, crop = false) => Buffer.from(await page.evaluate(async ({ sources, size, crop }) => {
+  // when crop is set, and returns the PNG. A layer given as { source, scale }
+  // is drawn at that fraction of the canvas, centred.
+  const render = async (sources, size, crop = false) => Buffer.from(await page.evaluate(async ({ layers, size, crop }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const context = canvas.getContext('2d');
-    for (const source of sources) {
+    for (const { source, scale } of layers) {
       const img = new Image();
       img.src = `data:image/svg+xml;base64,${btoa(source)}`;
       await img.decode();
+      const inset = size * (1 - scale) / 2;
       if (crop) context.drawImage(img, 100, 100, 824, 824, 0, 0, size, size);
-      else context.drawImage(img, 0, 0, size, size);
+      else context.drawImage(img, inset, inset, size - 2 * inset, size - 2 * inset);
     }
     return canvas.toDataURL('image/png').split(',')[1];
-  }, { sources, size, crop }), 'base64');
+  }, { layers: sources.map(layer => typeof layer === 'string' ? { source: layer, scale: 1 } : layer), size, crop }), 'base64');
   const sizes = [16, 32, 64, 128, 256, 512, 1024];
   for (const size of sizes) {
     const png = await render([size <= 32 ? small : source], size);
@@ -52,6 +54,12 @@ try {
   // iOS rounds the opaque home-screen icon itself.
   await fs.writeFile(path.join(root, 'public/favicon.png'), await render([source], 64, true));
   await fs.writeFile(path.join(root, 'public/apple-touch-icon.png'), await render(layers, 180));
+  // Installed web app icons: the tile with its transparent margin where the
+  // icon is shown as is, and a full-bleed maskable cut whose mark stays well
+  // inside the central safe zone that Android launcher masks keep.
+  await fs.mkdir(path.join(root, 'public/icons'), { recursive: true });
+  for (const size of [192, 512]) await fs.writeFile(path.join(root, `public/icons/icon-${size}.png`), await render([source], size));
+  await fs.writeFile(path.join(root, 'public/icons/icon-maskable-512.png'), await render([layers[0], { source: layers[1], scale: 0.8 }], 512));
   const url = png => `data:image/png;base64,${png.toString('base64')}`;
   const icons = { light: url(await fs.readFile(path.join(directory, 'icon.png'))), dark: url(await render([dark], 1024)) };
   const smallIcon = url(await render([small], 64));
@@ -71,4 +79,4 @@ try {
   await browser.close();
 }
 execFileSync('/usr/bin/iconutil', ['--convert', 'icns', '--output', path.join(directory, 'icon.icns'), iconset]);
-console.log('Rendered desktop/assets/icon.png, icon.iconset, public/favicon.png and public/apple-touch-icon.png; packaged icon.icns.');
+console.log('Rendered desktop/assets/icon.png, icon.iconset, public/favicon.png, public/apple-touch-icon.png and public/icons; packaged icon.icns.');
