@@ -1,57 +1,159 @@
-.voice-button.icon-button {
+.voice-button.icon-button,
+.pdf-note-card .voice-button.icon-button {
   flex: none;
   width: var(--control-height);
   height: var(--control-height);
+  box-sizing: border-box;
   color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
   border-radius: var(--r-pill);
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 120ms ease-out;
 }
-.voice-button[data-voice="recording"] {
-  color: var(--primary-fg);
-  background: var(--primary);
+.voice-button.icon-button:hover:not(:disabled),
+.pdf-note-card .voice-button.icon-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-muted);
 }
+.voice-button.icon-button:active:not(:disabled),
+.pdf-note-card .voice-button.icon-button:active:not(:disabled) {
+  transform: scale(.96);
+}
+.voice-button.icon-button:focus-visible,
+.pdf-note-card .voice-button.icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Match the circular send button diameter in each surface so Stop & Send align cleanly. */
+form.composer > .composer-footer > .voice-button.icon-button {
+  width: 32px;
+  height: 32px;
+}
+.pdf-note-inline .pdf-note-tools .voice-button.icon-button {
+  width: var(--note-tool);
+  height: var(--note-tool);
+}
+
+/* Soft semantic crimson disc while recording so primary cobalt stays exclusively on Send. */
+.voice-button.icon-button[data-voice="recording"],
+.pdf-note-card .voice-button.icon-button[data-voice="recording"] {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: var(--red-line);
+}
+.voice-button.icon-button[data-voice="recording"]:hover:not(:disabled),
+.pdf-note-card .voice-button.icon-button[data-voice="recording"]:hover:not(:disabled) {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 18%, var(--raised));
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
+/* Subtle composer border cue while actively recording. */
+form.composer:has(> .voice-line[data-voice-phase="recording"]) {
+  border-color: color-mix(in srgb, var(--red) 34%, var(--line));
+}
+:root[data-theme="dark"] form.composer:has(> .voice-line[data-voice-phase="recording"]) {
+  border-color: color-mix(in srgb, var(--red) 42%, var(--line));
+}
+
+/* Flush hairline-integrated recording & status strip (no nested gray capsule). */
 .voice-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  max-width: calc(100% - 12px);
-  min-height: 32px;
-  padding: 1px 4px 1px 10px;
-  margin: 2px 6px 4px;
-  background: color-mix(in srgb, var(--text) 4.6%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
-  border-radius: var(--r-pill);
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
+  min-height: 30px;
+  margin: 0;
+  padding: 6px 12px 4px 16px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
   color: var(--text-2);
   font-size: var(--text-sm);
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
+.pdf-note-card .voice-line {
+  gap: 6px;
+  min-height: 26px;
+  padding: 6px 2px 0 0;
+}
+.pdf-note-inline .voice-line {
+  padding: 5px 2px 1px;
+}
+.voice-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--red);
+  animation: voice-dot-pulse 1.4s ease-in-out infinite;
+}
+@keyframes voice-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .32; }
+}
+.voice-transcript {
+  box-sizing: border-box;
+  padding: 0 16px 8px;
+  max-height: 4.6em;
+  overflow-y: auto;
+  color: var(--text-3);
+  font-size: var(--text-base);
+  font-style: italic;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.pdf-note-card .voice-transcript {
+  padding: 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.voice-transcript .voice-preview::after {
+  content: "…";
+  opacity: .75;
+}
 .voice-line .voice-preview {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  color: var(--text-2);
 }
 .voice-line > :last-child:is(button) { margin-inline-start: auto; }
 .voice-wave {
   display: flex;
   align-items: center;
+  flex: none;
   overflow: hidden;
   gap: 2px;
-  height: 18px;
-  min-width: 40px;
-  padding: 0 6px;
+  height: 16px;
+  padding: 0 2px;
+}
+.pdf-note-card .voice-wave {
+  gap: 1.5px;
+  height: 14px;
+  padding: 0;
 }
 .voice-wave i {
   flex: 0 0 2px;
   height: 100%;
   background: var(--text);
   border-radius: var(--r-pill);
-  opacity: calc(.35 + var(--level,0) * .55);
-  transform: scaleY(max(.2, var(--level,0)));
+  opacity: calc(.28 + var(--level, 0) * .68);
+  transform: scaleY(max(.22, var(--level, 0)));
   transition: transform 90ms ease-out, opacity 90ms ease-out;
 }
+.voice-wave i:is(:first-child, :last-child) { height: 42%; }
+.voice-wave i:is(:nth-child(2), :nth-last-child(2)) { height: 68%; }
+.voice-wave i:is(:nth-child(3), :nth-last-child(3)) { height: 86%; }
 @media (prefers-reduced-motion: reduce) {
+  .voice-dot { animation: none; }
   .voice-wave i { transform: scaleY(.45); transition: none; }
 }
 .voice-settings .settings-row { gap: 10px; flex-wrap: wrap; }
@@ -80,32 +182,74 @@
 .voice-test progress { accent-color: var(--accent); max-width: 100%; }
 .voice-output { overflow-wrap: anywhere; }
 .voice-settings [role="alert"] { color: var(--amber-text); }
+@media (max-width: 680px), (pointer: coarse) {
+  form.composer > .composer-footer > .voice-button.icon-button {
+    width: 36px;
+    height: 36px;
+  }
+}
 @media (pointer: coarse) {
-  .voice-button.icon-button { min-width: 36px; min-height: 36px; }
+  .voice-button.icon-button,
+  .pdf-note-card .voice-button.icon-button {
+    min-width: 36px;
+    min-height: 36px;
+  }
 }
 
-
 .voice-setup, .voice-line.voice-ready { font-size: var(--text-sm); color: var(--text-2); }
-.voice-setup { display: grid; gap: 8px; padding: 6px; min-width: 0; }
+.voice-setup {
+  display: grid;
+  gap: 8px;
+  padding: 10px 16px 6px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.pdf-note-card .voice-setup { padding: 8px 0 0; }
 .voice-setup .voice-test { padding: 0; }
-.voice-line.voice-ready { flex-wrap: wrap; border-radius: var(--r); padding: 6px 8px; }
+.voice-line.voice-ready { flex-wrap: wrap; gap: 6px 8px; }
 .voice-ready > [role="status"] { flex: 1 1 145px; }
 .voice-ready select { min-width: 0; max-width: 100%; color: inherit; background: var(--raised); }
+
+/* Floating pill only when detached across tabs. */
 .voice-line.voice-global {
   position: fixed;
   z-index: 100;
   inset: 12px 0 auto;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  min-height: 36px;
+  padding: 4px 6px 4px 12px;
   margin-inline: auto;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--text) 10%, transparent);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-sm);
   -webkit-app-region: no-drag;
+}
+.voice-line.voice-global .voice-preview {
+  flex: 0 1 auto;
+  max-width: 180px;
+  color: var(--text);
+  font-weight: 500;
 }
 @media (max-width: 620px) {
   .voice-line.voice-global { inset: auto 0 calc(72px + env(safe-area-inset-bottom)); }
 }
 .voice-line.voice-error { color: var(--amber-text); }
-.voice-line .voice-button { width: 28px; height: 28px; }
-.voice-wave i:is(:first-child,:last-child) { height: 50%; }
-.voice-wave i:is(:nth-child(2),:nth-last-child(2)) { height: 75%; }
+.voice-line > .voice-button.icon-button:not([data-voice="recording"]) {
+  width: 24px;
+  height: 24px;
+  color: var(--text-3);
+}
+.voice-line > .voice-button.icon-button:not([data-voice="recording"]):hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-muted);
+}
+.voice-line.voice-global > .voice-button.icon-button,
+.voice-line.voice-global > .voice-button.icon-button:not([data-voice="recording"]) {
+  width: 28px;
+  height: 28px;
+}
 .voice-devices, .voice-models { list-style: none; padding: 0; margin: 4px 0 10px; }
 .voice-devices li { display: flex; align-items: center; gap: 6px; }
 .voice-devices li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -266,7 +266,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       if (!path.includes(element)) { leave(); return; }
       // In a list the editor is only the text, so the rest of the card counts
       // as elsewhere too; its own buttons save as part of what they do.
-      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button, .pdf-note-discard, .voice-line, .voice-button, .voice-setup'))) leave();
+      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button, .pdf-note-discard, .voice-line, .voice-transcript, .voice-button, .voice-setup'))) leave();
     };
     const escape = (event: KeyboardEvent) => {
       // The active Settings control may be removed after activating a model,

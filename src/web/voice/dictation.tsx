@@ -89,11 +89,12 @@ export function VoiceProvider({ api, environment, project, registered, open, chi
     setProjectWords: (words: string) => write(dictionary, words),
   } : null;
   return <Voice value={value}>{children}
-    {retained && <div className="voice-line voice-global">
+    {retained && <div className="voice-line voice-global" data-voice-phase={retained.phase}>
+      {retained.phase === 'recording' && <span className="voice-dot" aria-hidden="true"/>}
       <span className="voice-preview" title={retained.label}>{retained.label}</span>
       {retained.phase === 'recording' && <>
         <span ref={retained.wave} className="voice-wave" aria-hidden="true">{bars}</span>
-        <button type="button" className="icon-button voice-button" aria-label={t('Stop dictation')} onClick={() => void retained.session.finish()}><Icon name="stop" size={16}/></button>
+        <button type="button" data-voice="recording" className="icon-button voice-button" aria-label={t('Stop dictation')} onClick={() => void retained.session.finish()}><Icon name="stop" size={14}/></button>
       </>}
       <span role="status" className={retained.phase === 'recording' ? 'sr-only' : undefined}>
         {retained.phase === 'recording' ? t('Recording') : retained.phase === 'retry' ? t('Transcription failed.') :
@@ -101,7 +102,7 @@ export function VoiceProvider({ api, environment, project, registered, open, chi
       </span>
       {retained.phase === 'retry' && <button type="button" className="link-button" onClick={() => retained.session.retry()}>{t('Retry')}</button>}
       {retained.phase === 'cleanup' && <button type="button" className="link-button" onClick={() => retained.session.skip()}>{t('Skip')}</button>}
-      <button type="button" className="icon-button voice-button" aria-label={t('Cancel dictation')} onClick={retained.cancel}><Icon name="close" size={16}/></button>
+      <button type="button" className="icon-button voice-button" aria-label={t('Cancel dictation')} onClick={retained.cancel}><Icon name="close" size={14}/></button>
     </div>}
   </Voice>;
 }
@@ -397,7 +398,7 @@ export function useDictation(input: RefObject<HTMLTextAreaElement | null>, owner
   const busyMessage = phase === 'setup' ? t('Preparing dictation…') : phase === 'starting' ? t('Starting microphone…') : phase === 'cleanup' ? t('Cleaning up…') : t('Transcribing…');
   const error = phase === 'retry' ? t('Transcription failed.') : phase === 'microphone' ? t('Check microphone access and try again.') : phase === 'silent' ? t('No speech detected.') : ready ? t('Model ready. Press the microphone to record.') : notice;
   const button = (name: string, icon: string, action: () => void) => <button type="button" className="icon-button voice-button" title={name} aria-label={name}
-    onPointerDown={e => e.preventDefault()} onClick={action}><Icon name={icon} size={16}/></button>;
+    onPointerDown={e => e.preventDefault()} onClick={action}><Icon name={icon} size={14}/></button>;
   return {
     busy, recording, cancel, blocked: () => Boolean(current.current || setup.current),
     finishAndSend: () => {
@@ -408,7 +409,7 @@ export function useDictation(input: RefObject<HTMLTextAreaElement | null>, owner
     },
     button: available && <button type="button" data-voice={phase || 'idle'} className="icon-button voice-button" aria-label={label} title={label + (busy && !recording ? ' (Esc)' : ' (' + bindingLabel(shortcutBinding(voice!.prefs)) + ')')} onMouseEnter={prewarm} onFocus={prewarm}
       onPointerDown={e => e.preventDefault()} onClick={() => busy && !recording ? cancel() : toggle()}>
-      {busy && !recording && !error && !offer ? <span className="spinner" aria-hidden="true"/> : <Icon name={recording ? 'stop' : busy ? 'close' : 'microphone'} size={16}/>}
+      {busy && !recording && !error && !offer ? <span className="spinner" aria-hidden="true"/> : <Icon name={recording ? 'stop' : busy ? 'close' : 'microphone'} size={recording ? 14 : 16}/>}
     </button>,
     status: available && (state || notice) && (offer && selected ? <div className="voice-setup voice-settings">
       <span>{t('Audio is processed on the workspace computer and discarded.')}</span>
@@ -419,7 +420,10 @@ export function useDictation(input: RefObject<HTMLTextAreaElement | null>, owner
         {button(t('Voice input'), 'settings', () => { cancel(); voice?.open(); })}
         <button type="button" className="button primary compact" onClick={() => void prepare(selected.id)}>{selected.installed ? t('Use for dictation') : t('Download model')}</button>
       </div>
-    </div> : <div className={'voice-line' + (ready ? ' voice-ready' : error && !notice ? ' voice-error' : '')} data-voice-phase={phase}>
+    </div> : <>
+      {recording && state?.preview && <div className="voice-transcript"><span className="voice-preview">{state.preview}</span></div>}
+      <div className={'voice-line' + (ready ? ' voice-ready' : error && !notice ? ' voice-error' : '')} data-voice-phase={phase}>
+      {recording && <span className="voice-dot" aria-hidden="true"/>}
       {recording && <span ref={wave} className="voice-wave" aria-hidden="true">{bars}</span>}
       <span role="status" className={recording ? 'sr-only' : undefined}>{error || (recording ? t('Recording') : busyMessage)}</span>
       {ready && voice && inputs.length > 1 && <select aria-label={t('Microphone')} value={microphoneEntryKey(inputs[0])} onChange={event => {
@@ -428,12 +432,12 @@ export function useDictation(input: RefObject<HTMLTextAreaElement | null>, owner
       }}>
         {inputs.map(entry => <option key={microphoneEntryKey(entry)} value={microphoneEntryKey(entry)}>{entry.kind === 'default' ? t('System default') : entry.label}</option>)}
       </select>}
-      {state?.preview && <span className="voice-preview" title={state.preview}>{state.preview}</span>}
+      {!recording && state?.preview && <span className="voice-preview" title={state.preview}>{state.preview}</span>}
       {phase === 'retry' && <button type="button" className="link-button" onClick={() => current.current?.retry()}>{t('Retry')}</button>}
       {phase === 'cleanup' && <button type="button" className="link-button" onClick={() => current.current?.skip()}>{t('Skip')}</button>}
       {(error || phase === 'setup') && button(t('Voice input'), 'settings', () => { cancel(); voice?.open(); })}
       {recording && button(t('Cancel dictation'), 'close', cancel)}
       {error && !busy && button(t('Dismiss'), 'close', cancel)}
-    </div>),
+    </div></>),
   };
 }
