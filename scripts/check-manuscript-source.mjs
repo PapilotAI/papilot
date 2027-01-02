@@ -97,7 +97,8 @@ try {
   await page.locator('.pdf-container').focus();
   const layer = page.locator('.pdf-view .textLayer').first();
   const checkCopy = async expected => {
-    assert.equal(await page.evaluate(() => document.getSelection().toString()), expected);
+    // Opening the source pane resizes the PDF. PDF.js briefly hides its text layer during refit.
+    await expect.poll(() => page.evaluate(() => document.getSelection().toString())).toBe(expected);
     await page.keyboard.press('ControlOrMeta+c');
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
   };
@@ -105,7 +106,8 @@ try {
   // The small i after the closing delimiter must not shrink the span over A.
   const pdf = new PdfDocument(manuscripts.pdf('paper', initial.key));
   try {
-    const sheet = pdf.page(0), frame = await layer.boundingBox();
+    const sheet = pdf.page(0);
+    let frame = await layer.boundingBox();
     const printed = (formula, letter, fraction = 0.5) => {
       const line = sheet.lines.find(line => formula.test(line.text));
       const [left, top, right, bottom] = line.chars.find(char => char.text === letter).rect;
@@ -116,6 +118,8 @@ try {
       assert.ok(hit, `the selection span covers the printed ${letter} beside a large delimiter`);
     }
     for (const [line, expected] of [[/^Water/, 'H2O'], [/^First/, 'First']]) {
+      await expect(layer).toBeVisible();
+      frame = await layer.boundingBox();
       const { x, y } = printed(line, expected[0]);
       await page.mouse.dblclick(x, y);
       await checkCopy(expected);
@@ -608,7 +612,7 @@ try {
   await expect(panel.locator('.cm-change-ruler .cm-ruler-modified'), 'the change shows along the scrollbar').toHaveCount(1);
   await expect(panel.getByText('1 change'), 'no count in the header').toHaveCount(0);
   await expect(unsaved, 'unsaved changes show as a dot on the tab').toHaveAttribute('title', /^Unsaved/);
-  await expect(page.getByRole('button', { name: 'Save', exact: true }), 'unsaved changes show as a mark, not a Save button').toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Save', exact: true }), 'unsaved changes show as a mark, not a Save button').toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Compare' }), 'comparing belongs to version management').toHaveCount(0);
   await shot('changed');
   await field.press('ControlOrMeta+Shift+Enter');
@@ -735,6 +739,13 @@ try {
   await compiled();
   await page.getByRole('button', { name: 'Uncommitted', exact: true }).click();
   const viewer = page.frameLocator('.review-frame');
+  // Check the initial comparison, then use the inline cards to follow the
+  // text of individual changes in both directions.
+  const comparison = page.locator('.review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+  await expect(comparison).toHaveAttribute('aria-pressed', 'true', { timeout: 90000 });
+  await expect(viewer.locator('.compare-page').first()).toBeVisible({ timeout: 90000 });
+  await comparison.click();
+  await expect(comparison).toHaveAttribute('aria-pressed', 'false');
   const rewritten = viewer.locator('article.change', { hasText: 'rewritten' }), heronsChange = viewer.locator('article.change', { hasText: 'herons' }).first();
   await expect(rewritten).toBeVisible({ timeout: 90000 });
   const count = await viewer.locator('article.change').count(), picked = await rewritten.getAttribute('data-stop');
@@ -1009,10 +1020,11 @@ try {
 } finally {
   await browser?.close();
   await server?.close();
+  await manuscripts.stop();
   await reviewServer?.close();
   await engine?.close();
   updates?.close();
   workspace?.close();
   store?.close();
-  fs.rmSync(temp, { recursive: true, force: true });
+  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }

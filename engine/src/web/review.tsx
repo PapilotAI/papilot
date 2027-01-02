@@ -41,7 +41,7 @@ const stateRoute = (round?: number | null) => {
   return `/state${text ? `?${text}` : ""}`;
 };
 import { EFFECTS_EVENT, EFFECTS_STORAGE, readExpandedEffects } from "./effect-preferences.ts";
-import { LAYOUT_STORAGE, readLayout, saveLayout, type ReviewLayout } from "./layout-preference.ts";
+import { layoutStorage, readLayout, saveLayout, type ReviewLayout } from "./layout-preference.ts";
 import { holdReader } from "./reader-handoff.ts";
 import type { PdfReaderCrop } from "./pdf-reader.ts";
 import { language, locale, t, tn, withLanguage } from "./i18n.ts";
@@ -407,12 +407,12 @@ export function ReviewApp({
   }, []);
   // Both versions of the whole paper, page beside page, when the host serves
   // both; remembered, and followed by other open reviews.
-  const [chosenLayout, setChosenLayout] = useState<ReviewLayout>(readLayout);
+  const [chosenLayout, setChosenLayout] = useState<ReviewLayout>(() => readLayout(changes));
   useEffect(() => {
-    const stored = (event: StorageEvent) => { if (event.key === LAYOUT_STORAGE || event.key === null) setChosenLayout(readLayout()); };
+    const stored = (event: StorageEvent) => { if (event.key === layoutStorage(changes) || event.key === null) setChosenLayout(readLayout(changes)); };
     window.addEventListener('storage', stored);
     return () => window.removeEventListener('storage', stored);
-  }, []);
+  }, [changes]);
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
   useEffect(() => {
     const query = matchMedia(NARROW), changed = () => setNarrow(query.matches);
@@ -1459,7 +1459,7 @@ export function ReviewApp({
   }, [detail, placed, variants, changes, live, previewing, building]);
   const fullPaper = Boolean(detail?.pdf) && !detail?.sourceOnly && !detail?.rendering && placeable(placed),
     paperView = fullPaper && !paperUnavailable,
-    canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && !phoneDock && !narrow,
+    canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && (changes || (!phoneDock && !narrow)),
     compare = canCompare && chosenLayout === "side-by-side",
     showWaitingBanner = Boolean(
       !paperView &&
@@ -2955,13 +2955,13 @@ export function ReviewApp({
       if (detail?.type === "claim") setHostLayout(value => value + 1);
       else if (detail?.type === "compare") {
         const next = detail.compare ? "side-by-side" : "stacked";
-        saveLayout(next);
+        saveLayout(next, changes);
         setChosenLayout(next);
       }
     };
     window.addEventListener(REVIEW_LAYOUT_COMMAND, command);
     return () => window.removeEventListener(REVIEW_LAYOUT_COMMAND, command);
-  }, []);
+  }, [changes]);
   useEffect(() => {
     window.dispatchEvent(new CustomEvent<ReviewLayoutState>(REVIEW_LAYOUT_STATE, { detail: { available: canCompare, compare } }));
   }, [canCompare, compare, hostLayout]);
@@ -3196,7 +3196,7 @@ export function ReviewApp({
               title={t("Show before and after side by side")}
               onClick={() => {
                 const next = compare ? "stacked" : "side-by-side";
-                saveLayout(next);
+                saveLayout(next, changes);
                 setChosenLayout(next);
               }}
             >

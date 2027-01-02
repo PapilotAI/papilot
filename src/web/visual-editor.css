@@ -1,0 +1,295 @@
+/* The rendered LaTeX visual editor. */
+.visual-editor{font-synthesis:weight style;--ve-serif:"TeX Gyre Pagella X","Times New Roman",Georgia,serif;--ve-sans:var(--sans);--ve-mono:var(--mono);display:flex;flex-direction:column;flex:1;min-height:0;background:var(--bg)}
+.ve-toolbar{flex:none;display:flex;flex-direction:column;gap:2px;padding:4px 8px;border-bottom:1px solid var(--line);background:var(--bg-subtle);position:relative;z-index:4}
+.ve-toolbar-top{display:flex;align-items:center;gap:6px;min-height:28px;flex-wrap:wrap}
+@media(max-width:1150px){.ve-status{max-width:140px}}
+.ve-zoom{display:flex;align-items:center;font-variant-numeric:tabular-nums}
+.ve-zoom .ve-tool.text{min-width:46px}
+.visual-editor[data-preview=failed] .ve-status{white-space:normal;max-width:none;color:var(--text);overflow-wrap:anywhere}
+.ve-toolbar-end{display:flex;align-items:center;gap:4px;margin-left:auto}
+.ve-status{font-size:11.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.ve-command-rows{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ve-toolbar-row{display:flex;align-items:center;flex-wrap:wrap;gap:2px 3px;min-height:0;padding:2px 0;border-top:1px solid var(--line)}
+.ve-toolbar-row>*{flex:none}
+.ve-table-panel{display:flex;flex-direction:column;gap:7px;margin-top:4px;padding:9px 10px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--bg);box-shadow:var(--shadow-sm,0 1px 2px rgb(0 0 0/.05))}
+.ve-panel-head{display:flex;align-items:center;gap:8px;min-height:22px}
+.ve-panel-head>strong{font-size:12px;font-weight:600;color:var(--text)}
+.ve-panel-hint{font-size:11px;color:var(--text-3)}
+.ve-panel-close{margin-left:auto;display:grid;place-items:center;width:22px;height:22px;border:0;border-radius:var(--r);background:transparent;color:var(--text-3);cursor:pointer}
+.ve-panel-close:hover{background:var(--bg-hover);color:var(--text)}
+.ve-panel-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ve-panel-label{font-size:11px;color:var(--text-3);margin-right:2px}
+.ve-palette{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:4px 0}
+.ve-swatch{width:22px;height:22px;padding:0;border:1px solid color-mix(in srgb,var(--text) 22%,transparent);border-radius:5px;cursor:pointer;box-shadow:inset 0 0 0 1px rgb(255 255 255/.35)}
+.ve-swatch:hover{transform:translateY(-1px);box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--accent)}
+.ve-swatch.active{outline:2px solid var(--accent);outline-offset:1px}
+.ve-border-sides{gap:4px}
+.ve-border-side{position:relative;padding:0 9px}
+.ve-border-side.active{border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.ve-format-row{padding-top:2px}
+.ve-group-label{font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--text-3);padding:0 3px}
+.ve-divider{width:1px;height:16px;margin:0 2px;background:var(--line)}
+.ve-tool{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 5px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--text-2);font:500 11.5px/1 var(--sans);cursor:pointer;transition:background-color .12s,color .12s,border-color .12s}
+.ve-tool:hover:not(:disabled){background:var(--bg-hover);color:var(--text)}
+.ve-tool[aria-pressed=true],.ve-tool.active{background:var(--accent-soft);color:var(--text);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.ve-tool.text{padding:0 6px}
+.ve-tool.mini{padding:0 5px;font-size:10.5px;height:22px}
+.ve-tool.danger{background:transparent;color:var(--danger)}
+.ve-tool.danger:hover{background:color-mix(in srgb,var(--danger) 10%,transparent);color:var(--danger)}
+.ve-tool:focus-visible,.ve-select:focus-visible,.ve-field input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.ve-select{height:24px;max-width:96px;padding:0 4px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--text);font:500 11.5px/1 var(--sans)}
+.ve-color{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 4px;border-radius:var(--r);background:var(--bg-muted);color:var(--text-2);font-size:10.5px}
+.ve-color input[type=color]{width:20px;height:18px;padding:0;border:1px solid var(--line);border-radius:4px;background:none;cursor:pointer}
+.ve-field{display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 2px 0 4px;border-radius:var(--r);background:var(--bg-muted);color:var(--text-2);font-size:10.5px}
+.ve-field input{width:48px;height:20px;padding:0 3px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--text);font-size:10.5px}
+.ve-field select{height:20px;font-size:10.5px;padding:0 2px}
+.ve-check{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text-2);white-space:nowrap}
+.ve-painter-hint{align-self:center;font-size:11.5px;color:var(--accent);white-space:nowrap;padding:0 4px}
+.ve-canvas{flex:1;min-height:0;overflow:auto;padding:24px 18px 80px;background:var(--bg-subtle);position:relative}
+.ve-stage{width:100%;margin:0 auto;position:relative}
+.ve-pdf-copy{position:absolute;inset:0 auto auto 0;width:1px;height:1px;overflow:hidden;white-space:pre;opacity:0;pointer-events:none;user-select:text}
+.ve-stage:has(>.ve-page[data-layout=pdf]){overflow:clip;overflow-clip-margin:8px}
+/* The editable page flows like a word processor when no compiled page is
+   available; with a build, the compiled PDF pages are laid out exactly as in
+   the final document and editable blocks sit over their printed rectangles. */
+.ve-page{width:100%;max-width:var(--ve-page-width,794px);min-height:var(--ve-page-min-height,1123px);margin:0 auto;padding:64px 68px 80px;background:#fff;color:#111;box-shadow:0 2px 10px rgb(0 0 0/.12),0 0 0 1px rgb(0 0 0/.06);font-family:var(--ve-serif);font-size:16px;line-height:1.62;outline:none;overflow-wrap:break-word;box-sizing:border-box}
+/* The PDF supplies the ink. Selection, a caret and column guides sit
+   above it without replacing the typeset block when focus changes. */
+.ve-page[data-layout=pdf]{max-width:none;min-height:0;margin:0;padding:0;background:transparent;box-shadow:none;position:relative;column-count:auto !important;column-gap:normal !important;column-rule:none !important}
+.ve-page[data-layout=pdf]>.ve-pdf-page{position:absolute;z-index:0;overflow:hidden;background:#fff;box-shadow:0 2px 10px rgb(0 0 0/.12),0 0 0 1px rgb(0 0 0/.06);pointer-events:none}
+.ve-pdf-page-img{display:block;width:100%;height:100%;object-fit:fill;user-select:none}
+.ve-page[data-layout=pdf]>.ve-block{cursor:text;box-sizing:border-box;min-height:0}
+.ve-page[data-layout=pdf]>.ve-paragraph,.ve-page[data-layout=pdf]>.ve-heading,.ve-page[data-layout=pdf]>.ve-list,.ve-page[data-layout=pdf]>.ve-statement{font-size:var(--ve-pdf-size,inherit);line-height:var(--ve-pdf-line,inherit)}
+.ve-page[data-layout=pdf]>.ve-list>li{font-size:inherit;line-height:inherit}
+.ve-page[data-layout=pdf]>.ve-table-block{font-size:var(--ve-pdf-size,inherit)}
+.ve-page[data-layout=pdf]>.ve-table-block .ve-table{font-size:1em;line-height:var(--ve-pdf-line,1.42)}
+.ve-page[data-layout=pdf]>.ve-table-block .ve-table-caption{font-size:1em}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified),
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) :not(.ve-cell-pending,.ve-cell-pending *){
+  color:transparent !important;
+  background:transparent !important;
+  text-decoration-color:transparent !important;
+  caret-color:var(--accent);
+  text-shadow:none !important;
+}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) :is(img,object,svg,.katex):not(:where(.ve-cell-pending *)){opacity:0}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) :is(td,th){border-color:transparent !important}
+.ve-page[data-layout=pdf] .ve-table td.ve-cell-pending{color:#111;background-color:#fff}
+.ve-page[data-layout=pdf] .ve-table td.ve-cell-pending::selection{color:#111}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) .ve-figure-frame{border-width:0}
+.ve-page[data-layout=pdf]>.ve-figure.ve-selected .ve-figure-frame{outline:1px solid var(--accent)}
+.ve-page[data-layout=pdf]>.ve-statement::before{content:attr(data-printed-prefix)}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) ::selection,
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified)::selection{color:transparent;background:color-mix(in srgb,var(--accent) 30%,transparent)}
+.ve-page[data-layout=pdf]>.ve-block.ve-projected,
+.ve-page[data-layout=pdf]>.ve-block.ve-projected *{caret-color:transparent !important}
+.ve-page[data-layout=pdf]>.ve-block.ve-projected::selection,
+.ve-page[data-layout=pdf]>.ve-block.ve-projected ::selection{background:transparent}
+.ve-format-preview{position:absolute;width:1px;height:1px;overflow:visible;transform-origin:0 0;pointer-events:none;user-select:none;white-space:pre;z-index:3}
+.ve-selection{position:absolute;top:0;left:0;pointer-events:none;z-index:5}
+.ve-selection>span{position:absolute;pointer-events:none;background:var(--accent)}
+.ve-selection>.ve-highlight{opacity:.28}
+.ve-selection>.ve-caret{width:1.5px}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) .ve-table-caption{margin:0;min-height:0;height:var(--ve-caption-height,1.35em)}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) .ve-table-caption:empty::before,
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) .ve-figure-caption:empty::before{content:none}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified)>.ve-table-scroll:first-child{padding-top:var(--ve-row-start,0)}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) .ve-table td{padding-block:0;line-height:1;vertical-align:bottom}
+/* The printed PDF supplies unmodified cell ink. Keeping DOM content out of
+   the row sizing makes each measured row match its printed height, even when
+   a short row or a tight column would otherwise wrap or grow. */
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) .ve-table td:not(.ve-cell-pending),
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) .ve-table td:not(.ve-cell-pending) *{font-size:0 !important;line-height:0 !important}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) .ve-table td.ve-cell-pending{line-height:var(--ve-row-height,1) !important}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) .ve-table td.ve-cell-pending .ve-math-inline{display:inline !important;line-height:inherit !important}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) .ve-table td.ve-cell-pending .katex{line-height:inherit !important}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified) tr[style*="--ve-row-height"]{height:var(--ve-row-height) !important}
+.ve-page[data-layout=pdf]>.ve-block.ve-active{z-index:3 !important}
+.ve-page[data-layout=pdf]>.ve-block.ve-modified:not(.ve-live-ink){background:#fff;z-index:2 !important;height:auto !important;overflow:visible !important}
+.ve-page[data-layout=pdf]>.ve-block.ve-live-ink{opacity:0}
+.ve-page[data-layout=pdf]>.ve-block.ve-modified.ve-active{z-index:4 !important}
+.ve-page>.ve-block.ve-locate{outline:2px solid var(--accent);outline-offset:3px;border-radius:3px;box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 16%,transparent)}
+.ve-page>.ve-locate-word{position:absolute;z-index:5;pointer-events:none;border-radius:2px;background:color-mix(in srgb,var(--accent) 22%,transparent);outline:1px solid var(--accent)}
+.ve-page:not([data-layout=pdf])>.ve-figure[data-owner],.ve-figure[data-owner] .ve-figure-caption{display:none}
+.ve-page[data-layout=pdf]>.ve-figure[data-owner]{z-index:2 !important}
+.ve-page[data-layout=pdf]>.ve-block[data-kind=raw]{opacity:0;cursor:default}
+/* SyncTeX may map an opaque source command over its neighbouring objects.
+   Keep the command clickable outside them, including for source location. */
+.ve-page[data-layout=pdf]>.ve-raw[data-placed=true]:not([data-printed-statement],.ve-modified){z-index:0 !important}
+.ve-page[data-layout=pdf]>.ve-block[data-placed=false]:not(.ve-modified){pointer-events:none;opacity:0}
+.ve-page[data-two-column=true]{column-count:2;column-gap:36px;column-rule:1px solid rgb(0 0 0/.08)}
+.ve-page[data-two-column=true]>.ve-figure-span,.ve-page[data-two-column=true]>.ve-table-block[data-span=true]{column-span:all}
+.ve-page .ve-block{margin:0 0 1em;position:relative}
+.ve-page .ve-paragraph,.ve-page .ve-statement{min-height:1.4em;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.ve-page .ve-heading,.ve-page .ve-list>li{overflow-wrap:anywhere;word-break:break-word}
+.ve-page .ve-heading{font-family:var(--ve-serif);font-weight:700;line-height:1.25;margin:1.15em 0 .5em}
+.ve-page h2.ve-heading{font-size:1.45em}.ve-page h3.ve-heading{font-size:1.22em}.ve-page h4.ve-heading{font-size:1.06em}
+.ve-page .ve-heading:focus,.ve-page .ve-paragraph:focus,.ve-page .ve-statement:focus,.ve-page .ve-figure-caption:focus,.ve-page .ve-table-caption:focus{outline:none}
+.ve-page .ve-raw{white-space:pre-wrap;font-family:var(--ve-mono);font-size:12px;background:#f5f5f2;border:1px dashed #d5d5cf;border-radius:6px;padding:8px 10px;color:#444}
+.ve-page .ve-comment{display:none}
+.ve-page .ve-list{padding-left:1.6em;margin-bottom:1em}
+.ve-page .ve-math-block{padding:8px 0;text-align:center;font-size:1.05em;cursor:pointer;border-radius:6px}
+.ve-page .ve-math-block:hover{background:rgb(0 0 0/.03)}
+.ve-math-inline{display:inline-block;vertical-align:baseline}
+.ve-raw-inline,.ve-ref-inline{display:inline-block;padding:0 3px;border-radius:4px;background:#eef2f8;color:#2f4f7a;font-family:var(--ve-sans);font-size:.82em;line-height:1.4;vertical-align:baseline;white-space:nowrap;cursor:default}
+.ve-command-inline{white-space:pre-wrap}
+.ve-footnote-inline{font-size:.75em;vertical-align:super}
+.ve-label-inline,.ve-command-hidden,.ve-comment-inline{display:none}
+.ve-page a{color:#1c5fa8;text-decoration:underline}
+.ve-page .ve-table-block{position:relative}
+.ve-page .ve-table-block:hover .ve-table-frame{outline:1px solid rgb(59 112 202/.18);outline-offset:2px}
+.ve-page .ve-table-block.ve-active .ve-table-frame{outline:1px solid rgb(59 112 202/.36);outline-offset:2px}
+.ve-table-scroll{overflow-x:auto;max-width:100%;line-height:0}
+.ve-table-frame{position:relative;display:inline-block;vertical-align:top;line-height:1.42;max-width:100%}
+.ve-page .ve-table{width:auto;border-collapse:collapse;font-size:.9em;line-height:1.42;table-layout:auto}
+.ve-page .ve-table td{border:1px solid #444;padding:5px 7px;min-width:24px;vertical-align:middle;outline:none;background-clip:padding-box;overflow-wrap:anywhere;content-editable:true;position:relative}
+.ve-page .ve-table td.ve-col-l{text-align:left}
+.ve-page .ve-table td.ve-col-c{text-align:center}
+.ve-page .ve-table td.ve-col-r{text-align:right}
+.ve-page .ve-table td:focus{outline:2px solid rgb(59 112 202/.45);outline-offset:-2px}
+.ve-page .ve-table .ve-shortstack{display:inline-block;text-align:center;line-height:1.15}
+.ve-range-selecting .ve-table td{user-select:none}
+/* TeX's grid includes padding and borders. Keep the cell targets on the
+   printed edges even if a caption extends past the table. */
+.ve-table-scroll:has(.ve-table[data-measured]){text-align:left !important;overflow:visible}
+.ve-table-frame:has(.ve-table[data-measured]){margin-left:var(--ve-grid-left);width:var(--ve-grid-width);max-width:none}
+.ve-page .ve-table[data-measured]{width:100% !important;table-layout:fixed !important;border-collapse:separate !important;border-spacing:0}
+.ve-page .ve-table[data-measured] td{box-sizing:border-box;min-width:0;padding-block:0;padding-inline:2px;touch-action:pan-y pinch-zoom}
+.ve-table-frame[style*="--ve-divider-x"]::after{content:"";position:absolute;inset-block:0;left:var(--ve-divider-x);width:2px;transform:translateX(-50%);background:var(--accent);pointer-events:none}
+.ve-table-frame[style*="--ve-row-divider-y"]::before{content:"";position:absolute;inset-inline:0;top:var(--ve-row-divider-y);height:2px;transform:translateY(-50%);background:var(--accent);pointer-events:none;z-index:2}
+.ve-page .ve-table.ve-column-drag td{cursor:col-resize;user-select:none}
+.ve-page .ve-table.ve-row-drag td{cursor:row-resize;user-select:none}
+.ve-table-caption{font-size:.88em;text-align:center;color:#333;margin-top:14px;min-height:1.3em}
+.ve-table-caption:empty::before{content:attr(data-placeholder);color:#aaa}
+.ve-table-caption:focus{outline:1px dashed #aaa;outline-offset:2px}
+.ve-block[data-span=true]{column-span:all}
+.ve-page .ve-figure{margin:1em 0;user-select:none;position:relative}
+.ve-figure-box{position:relative;max-width:100%;box-sizing:border-box}
+.ve-figure-frame{position:relative;display:block;width:100%;max-width:100%;min-width:36px;border:2px solid transparent;border-radius:4px;cursor:grab;box-sizing:border-box;touch-action:none}
+/* Without an explicit width, figures keep their natural image size instead of
+   stretching to the text column. */
+.ve-figure[data-width=""] .ve-figure-box{width:fit-content}
+.ve-figure[data-width=""] .ve-figure-frame{display:inline-block;width:auto}
+.ve-figure:hover .ve-figure-frame{border-color:rgb(59 112 202/.25)}
+.ve-figure.ve-selected .ve-figure-frame{border-color:rgb(59 112 202/.75)}
+/* The PDF rectangle already includes graphicx sizing and any offsets. */
+.ve-page[data-layout=pdf] .ve-figure[data-graphic-box] .ve-figure-box{margin:0 !important;width:100% !important;height:var(--ve-image-height)}
+.ve-page[data-layout=pdf] .ve-figure[data-graphic-box] .ve-figure-frame{display:block;width:100% !important;height:100% !important;min-width:0;border:0}
+.ve-page[data-layout=pdf] .ve-figure[data-graphic-box] :is(.ve-figure-img,.ve-figure-pdf-object){width:100%;height:100%;min-height:0;pointer-events:none}
+.ve-page[data-layout=pdf] .ve-figure[data-graphic-box] .ve-figure-caption{position:absolute;top:var(--ve-caption-y);left:var(--ve-caption-x);width:var(--ve-caption-width);height:var(--ve-caption-height);margin:0;overflow:hidden}
+.ve-page[data-layout=pdf] .ve-figure[data-graphic-box]:not(.ve-modified) .ve-figure-caption:empty{display:none}
+.ve-figure.ve-dragging{opacity:.65;pointer-events:none}
+.ve-object-tools{position:absolute;z-index:3;pointer-events:none;outline:1px solid var(--accent);outline-offset:2px}
+.ve-context{position:absolute;display:flex;gap:2px;align-items:center;width:max-content;overflow:auto;pointer-events:auto;box-sizing:border-box;padding:4px;border:1px solid var(--line-strong);border-radius:var(--r-lg);background:var(--raised);color:var(--text);box-shadow:var(--float)}
+.ve-context .ve-tool{flex:none;min-inline-size:26px;min-block-size:26px;white-space:nowrap}
+.ve-context .ve-tool[aria-pressed=true]{background:var(--bg-muted);box-shadow:inset 0 0 0 1px var(--accent)}
+.ve-object-tools :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ve-cell-editor{position:absolute;pointer-events:auto;box-sizing:border-box;border:0;border-radius:0;padding:0 2px;background:var(--raised);color:var(--text);font-family:var(--ve-serif);min-width:0;resize:none;overflow:hidden;white-space:pre-wrap;line-height:1.15}
+.ve-object-handle{padding:0;position:absolute;pointer-events:auto;touch-action:none;-webkit-user-select:none;user-select:none;width:12px;height:12px;background:transparent;border:0;transform:translate(-50%,-50%)}
+.ve-object-handle::after{content:"";display:block;margin:auto;width:7px;height:7px;box-sizing:border-box;border:1px solid var(--accent);background:var(--raised);border-radius:2px}
+.ve-object-handle[data-handle*=n]{top:-3px}
+.ve-object-handle[data-handle*=s]{top:calc(100% + 3px)}
+.ve-object-handle[data-handle*=w]{left:-3px}
+.ve-object-handle[data-handle*=e]{left:calc(100% + 3px)}
+.ve-object-handle:is([data-handle=n],[data-handle=s]){left:50%;cursor:ns-resize}
+.ve-object-handle:is([data-handle=w],[data-handle=e]){top:50%;cursor:ew-resize}
+.ve-object-handle:is([data-handle=nw],[data-handle=se]){cursor:nwse-resize}
+.ve-object-handle:is([data-handle=sw],[data-handle=ne]){cursor:nesw-resize}
+.ve-gesturing .ve-context,.ve-canvas:has(.ve-range-selecting,.ve-column-drag) .ve-object-tools{visibility:hidden}
+.ve-gesturing{border:1px dashed var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.ve-page .ve-table td.ve-cell-selected{box-shadow:inset 0 0 0 1px var(--accent),inset 0 0 0 100vmax color-mix(in srgb,var(--accent) 14%,transparent)}
+@media (pointer:coarse){.ve-context .ve-tool{min-inline-size:36px;min-block-size:36px}.ve-object-handle{width:22px;height:22px}.ve-object-handle::after{width:10px;height:10px}}
+@media print{.ve-object-tools{display:none}}
+.ve-page[data-layout=pdf]>.ve-figure.ve-dragging .ve-figure-frame :is(img,object){opacity:1}
+.ve-page>.ve-drop-before{box-shadow:inset 0 2px var(--accent)}
+.ve-page>.ve-drop-after{box-shadow:inset 0 -2px var(--accent)}
+.ve-figure-img{display:block;width:100%;height:auto;max-width:100%;border-radius:2px;pointer-events:none}
+.ve-figure[data-width=""] .ve-figure-img{width:auto}
+.ve-figure[data-height]:not([data-height=""]) .ve-figure-img{height:100%}
+.ve-figure[data-width=""]:not([data-height=""]) .ve-figure-img{width:auto}
+.ve-figure[data-width]:not([data-width=""]):not([data-height=""]) .ve-figure-img{width:100%}
+.ve-figure[data-lock=false]:not([data-height=""]) .ve-figure-img{object-fit:fill}
+.ve-figure[data-lock=true]:not([data-height=""]) .ve-figure-img{object-fit:contain}
+.ve-figure-pdf-object{display:block;width:100%;height:100%;min-height:360px;border:0;background:#f5f5f2;pointer-events:none}
+/* Chromium routes pointer events over a plugin-backed PDF object to the
+   plugin even when pointer-events is none; a frame overlay keeps the graphic
+   selectable, draggable and resizable like an image. */
+.ve-figure-frame:has(> .ve-figure-pdf-object)::after{content:"";position:absolute;inset:0;z-index:1}
+.ve-figure-missing{display:flex;align-items:center;justify-content:center;min-height:120px;padding:16px;color:#777;font-family:var(--ve-sans);font-size:13px}
+.ve-figure-pdf{display:flex;align-items:center;justify-content:center;gap:8px;min-height:120px;border:1px dashed #b9b9b3;border-radius:4px;background:#f5f5f2;color:#555;font-family:var(--ve-sans);font-size:13px;padding:16px}
+.ve-figure-pdf strong{color:#b33;letter-spacing:.05em}
+.ve-figure-preview .ve-figure-frame{display:flex;align-items:center;justify-content:center;cursor:grab;background:#fff;overflow:visible}
+.ve-figure-preview[data-width=""] .ve-figure-frame{display:flex;width:100%}
+.ve-figure-preview:hover .ve-figure-frame{border-color:rgb(59 112 202/.25)}
+.ve-figure-preview.ve-selected .ve-figure-frame{border-color:rgb(59 112 202/.75)}
+.ve-figure-preview-media{width:100%;height:100%;min-width:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.ve-figure-preview-img{display:block;width:100%;height:auto;max-width:100%;pointer-events:none}
+.ve-figure-preview[data-lock=false]:not([data-height=""]) .ve-figure-preview-img{height:100%;object-fit:fill}
+.ve-figure-preview[data-lock=true]:not([data-height=""]) .ve-figure-preview-img{height:100%;object-fit:contain}
+.ve-figure-preview-frame .ve-raw{width:100%;margin:0}
+.ve-figure-preview-status{color:#777;font-family:var(--ve-sans);font-size:13px;padding:16px;text-align:center}
+.ve-figure-preview-caption{user-select:text}
+.ve-figure-caption{font-size:.88em;text-align:center;color:#333;margin-top:6px;min-height:1.3em;user-select:text}
+.ve-figure-caption:empty::before{content:attr(data-placeholder);color:#aaa}
+.ve-figure-caption:focus{outline:1px dashed #aaa;outline-offset:2px}
+.ve-page[data-layout=pdf]>.ve-block:not(.ve-modified) [data-printed-caption]{
+  position:absolute;left:var(--ve-print-left);top:var(--ve-print-top);
+  width:var(--ve-print-width);height:var(--ve-print-height);margin:0;overflow:hidden;z-index:1
+}
+.ve-page[data-layout=pdf]>.ve-table-block:not(.ve-modified)>[data-printed-caption]+.ve-table-scroll{padding-top:var(--ve-row-start,0)}
+.ve-table-align{display:inline-flex;flex:none;gap:2px}
+/* The PDF already paints the caption outside the measured tabular. Keep
+   its editable hit area in place while the grid changes underneath it. */
+.ve-page[data-layout=pdf]>.ve-table-block[data-grid-preview][data-placed=true]>.ve-table-caption{
+  position:absolute;left:var(--ve-print-left,0);top:var(--ve-print-top,0);margin:0;
+  width:var(--ve-print-width,100%);height:var(--ve-print-height,0);overflow:hidden;opacity:0
+}
+.ve-page[data-layout=pdf]>.ve-table-block[data-grid-preview][data-placed=true]>.ve-table-caption:focus{opacity:1;background:white}
+.ve-page[data-layout=pdf]>.ve-table-block[data-grid-preview][data-placed=true]>.ve-table-scroll{padding-top:var(--ve-row-start,0)}
+.ve-page[data-layout=pdf]>.ve-raw[data-printed-statement]{padding:0;border:0;user-select:text}
+.ve-loading,.ve-error{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg-subtle);color:var(--text-2);font-size:13px;z-index:3}
+.ve-error{color:var(--danger);padding:24px;text-align:center}
+.ve-prompt-backdrop{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:16px;background:rgb(0 0 0/.42)}
+.ve-prompt{width:min(520px,100%);padding:16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--raised);color:var(--text);box-shadow:var(--float);display:flex;flex-direction:column;gap:10px}
+.ve-prompt h3{margin:0;font-size:14px;font-weight:600}
+.ve-prompt textarea{width:100%;resize:vertical;min-height:76px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--text);font:13px/1.5 var(--mono)}
+.ve-prompt-actions{display:flex;justify-content:flex-end;gap:8px}
+@media(max-width:900px){.ve-page{padding:32px 24px 60px}.ve-page[data-layout=pdf]{padding:0}.ve-toolbar{padding:6px 8px}.ve-status{max-width:120px}}
+@media(max-width:680px){.ve-toolbar{max-height:45%;overflow:auto}.ve-toolbar-row{flex-wrap:wrap;overflow:visible;min-height:0;flex-shrink:0}.ve-canvas{padding:10px 6px 60px}.ve-page{padding:22px 16px 48px;font-size:15px}.ve-page[data-layout=pdf]{padding:0}.ve-toolbar-top,.ve-command-rows{flex:none}.ve-toolbar-row{gap:3px}.ve-tool{height:36px;min-width:36px}.ve-select{height:30px}.ve-field,.ve-color{height:30px}}
+@media print{.ve-format-preview,.ve-selection{display:none}.ve-toolbar,.ve-loading,.ve-error{display:none}.ve-canvas{padding:0;overflow:visible;background:#fff}.ve-page{box-shadow:none;max-width:none;min-height:0;padding:0}.ve-page[data-layout=pdf]{transform:none !important;width:auto !important;height:auto !important}.ve-page[data-layout=pdf]>.ve-pdf-page{position:static !important;box-shadow:none;margin:0 auto}.ve-page[data-layout=pdf]>.ve-pdf-page+.ve-pdf-page{margin-top:18px}.ve-page[data-layout=pdf]>.ve-block{display:none}}
+
+/* The formatting tools share the canvas row. Their height can change
+   without moving either edge of the reader's scrollport. */
+@media screen{
+  .ve-toolbar-bottom{display:contents}
+  .visual-editor[data-shared-view]{container-type:inline-size;display:grid;grid-template:auto minmax(0,1fr) / minmax(0,1fr)}
+  .visual-editor[data-shared-view] .ve-toolbar-bottom .wc-popover{position:fixed;inset:auto auto 50% 50%;transform:translate(-50%,50%);max-height:88vh;overflow:auto}
+  @container (min-width:561px){.visual-editor[data-shared-view] .ve-canvas{margin-left:var(--ve-reader-inset)}}
+  @container (max-width:560px){
+    .visual-editor[data-shared-view] .ve-toolbar-bottom .ve-toolbar-row{
+      flex-wrap:nowrap;
+      padding-block:0;
+      overflow-x:auto;
+      scrollbar-width:thin;
+    }
+    .visual-editor[data-shared-view] .ve-command-rows{
+      flex-direction:var(--ve-command-direction,column);
+      overflow-x:auto;
+      scrollbar-width:thin;
+    }
+    .visual-editor[data-shared-view]:has(.ve-canvas[data-paired]) .ve-command-rows{--ve-command-direction:row}
+    .visual-editor[data-shared-view] .ve-command-rows>.ve-toolbar-row{flex:none}
+  }
+  @container (max-width:360px){.visual-editor[data-shared-view] .ve-command-rows{--ve-command-direction:row}}
+  .visual-editor[data-shared-view] .ve-toolbar{display:contents}
+  .visual-editor[data-shared-view] .ve-toolbar-top{flex:none;height:var(--toolbar-height);box-sizing:border-box;flex-wrap:nowrap;overflow:auto;gap:4px;padding:0 8px;border-bottom:1px solid var(--line)}
+  .visual-editor[data-shared-view] .ve-toolbar-top>:not(.ve-status){flex:none}
+  .visual-editor[data-shared-view] .ve-status{min-width:4em}
+  .visual-editor[data-shared-view] .ve-toolbar-bottom{grid-area:2/1;align-self:start;display:flex;flex-direction:column;gap:2px;max-height:42%;overflow:auto;background:var(--bg-subtle);padding:0 8px 4px;position:relative;z-index:4}
+  .visual-editor[data-shared-view] .ve-toolbar-bottom>*{flex:none}
+  .visual-editor[data-shared-view] .ve-canvas{grid-area:2/1;padding:20px 0 76px;scrollbar-gutter:stable;background:var(--canvas);overflow-anchor:none}
+}
+@media screen and (max-width:680px){
+  .visual-editor[data-shared-view] .ve-toolbar-top{height:42px;padding:0 6px}
+  .visual-editor[data-shared-view] .ve-canvas{margin-left:0;padding:10px 6px 88px;scrollbar-gutter:auto}
+}

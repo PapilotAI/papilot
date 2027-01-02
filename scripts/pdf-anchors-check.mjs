@@ -273,6 +273,9 @@ export async function checkPdfAnchors(page, { switchDocument, recompile }) {
     await expect(menu.getByRole('button', { name: 'Add anchor', exact: true })).toBeFocused();
     await menu.press('End'); await menu.press('Escape'); await expect(trigger).toBeFocused();
     await trigger.click(); await expect(menu).toBeVisible();
+    // A queued scroll with no new movement can arrive after the rail takes focus.
+    await trigger.evaluate(button => button.closest('.pdf-rail').dispatchEvent(new Event('scroll')));
+    await expect(menu).toBeVisible();
     await swipeDown(menu);
     await expect(menu).toBeVisible();
     await expect(page.locator('.pdf-rail')).toHaveAttribute('data-collapsed', 'false');

@@ -131,13 +131,17 @@ try {
   // Uncommitted displays changes directly on the full PDF.
   await manuscriptBar.locator('.pdf-modes').getByRole('button', { name: 'Uncommitted', exact: true }).click();
   const manuscriptFrame = page.frameLocator('.manuscript .review-frame');
+  const hostSideBySide = page.locator('.manuscript .review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+  await expect(hostSideBySide).toHaveAttribute('aria-pressed', 'true');
+  await expect(manuscriptFrame.locator('.compare-page').first()).toBeVisible();
+  await hostSideBySide.click();
   await expect(manuscriptFrame.locator('.paper-page')).toHaveCount(2);
   await expect(manuscriptFrame.locator('.change.current')).toBeVisible();
-  await expect(page.locator('.manuscript .review-host-bar .pdf-modes')).toBeVisible();
+  await expect(page.locator('.manuscript .review-host-bar').getByRole('group', { name: 'Show', exact: true })).toBeVisible();
+  await expect(page.locator('.manuscript .review-host-bar').getByRole('group', { name: 'Page layout', exact: true })).toBeVisible();
   await healthy(page.locator('.manuscript .review-host-bar'), 'Manuscript uncommitted Changes on FullPaper');
   await page.screenshot({ path: path.join(output, '02-manuscript-changes-full-pdf.png') });
   // Side by side sits right after the zoom control in the PDF toolbar, not in the viewer's bar.
-  const hostSideBySide = page.locator('.manuscript .review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
   await expect(hostSideBySide).toHaveAttribute('aria-pressed', 'false');
   assert.equal(await hostSideBySide.evaluate(el => el.previousElementSibling?.matches('.pdf-zoom') ?? false), true, 'side by side follows the zoom control');
   await expect(manuscriptFrame.locator('button.layout-toggle')).toHaveCount(0);

@@ -1,0 +1,21 @@
+.cache-settings .cache-interval-field { flex: none; display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12.5px; }
+.cache-settings .cache-interval-field input { width: 72px; height: 28px; margin: 0; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); color: var(--text); font-size: 13px; text-align: end; }
+:root[data-theme="dark"] .cache-settings .cache-interval-field input { background: rgb(255 255 255/.04); }
+.cache-settings .cache-interval-field input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+.cache-settings .cache-location-row { align-items: flex-start; flex-wrap: wrap; row-gap: 12px; }
+.cache-settings .cache-location-row > .settings-text { flex: 1 1 220px; min-width: 160px; }
+.cache-settings .cache-location-field { flex: 1 1 320px; min-width: 0; max-width: 560px; }
+.cache-settings .cache-location-field > .folder-field-row { margin-top: 0; }
+.cache-settings .cache-location-field > label { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.cache-settings .cache-path-hint { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-3); overflow-wrap: anywhere; }
+.cache-settings-status { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.cache-settings-status.error { color: var(--red); }
+.cache-settings-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: -12px; }
+@media (max-width: 680px) {
+  .cache-settings .cache-location-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .cache-settings .cache-location-row > .settings-text { flex: none; min-width: 0; }
+  .cache-settings .cache-location-field { flex: none; max-width: none; }
+  .cache-settings .cache-interval-field input { height: 36px; font-size: 16px; }
+  .cache-settings-actions { margin-top: -16px; }
+  .cache-settings-actions .button { min-height: 40px; }
+}

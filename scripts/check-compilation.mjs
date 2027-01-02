@@ -94,17 +94,18 @@ try {
     const spacing = await initialToolbar.evaluate(toolbar => {
       const boxes = [...toolbar.querySelectorAll(':scope > button, :scope > .problems-anchor > button')].map(button => button.getBoundingClientRect());
       const modes = toolbar.querySelector('.pdf-modes').getBoundingClientRect();
-      const nav = toolbar.querySelector('.sidebar-toggle')?.getBoundingClientRect();
+      const nav = [...toolbar.querySelectorAll(':scope > .sidebar-toggle, :scope > .source-panel-toggle')]
+        .map(button => button.getBoundingClientRect()).filter(box => box.width > 0);
       const tools = [...toolbar.querySelectorAll(':scope > .compile-button, :scope > .problems-anchor > button, :scope > [data-notes-home="library"]')]
         .map(button => button.getBoundingClientRect()).filter(box => box.width > 0);
       return { count: tools.length, gaps: tools.slice(1).map((box, index) => box.x - tools[index].right),
-        tops: tools.map(box => box.y), navGap: nav && modes.x - nav.right,
+        tops: tools.map(box => box.y), navGaps: nav.map((box, i) => (nav[i + 1] || modes).x - box.right),
         contained: boxes.every(box => box.x >= toolbar.getBoundingClientRect().x && box.right <= toolbar.getBoundingClientRect().right) };
     });
     assert.equal(spacing.count, width > 680 ? 3 : 2, 'Compile, log and notes remain available; phones keep compile in the navigation bar');
     assert.ok(spacing.gaps.every(gap => gap >= 0 && gap <= 6.1), `Initial toolbar has compact action spacing at ${width}px: ${JSON.stringify(spacing)}`);
     assert.ok(spacing.tops.every(top => Math.abs(top - spacing.tops[0]) < 1), 'Initial toolbar actions align');
-    if (spacing.navGap !== undefined) assert.ok(spacing.navGap >= 0 && spacing.navGap <= 6.1, 'Navigation stays next to PDF modes');
+    assert.ok(spacing.navGaps.every(gap => gap >= 0 && gap <= 6.1), 'Navigation and source controls stay next to PDF modes');
     assert.ok(spacing.contained, 'Initial toolbar actions remain inside the panel');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     await initialToolbar.screenshot({ path: `test-results/compile-initial-${width}-${colorScheme}.png` });

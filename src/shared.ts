@@ -1126,7 +1126,23 @@ export interface TaskSourceSave { source: SourceFile; state: unknown }
 // it, and when it was written, by the server's clock (as builds' `builtAt`).
 export interface SourceSave { source: SourceFile; changed: [number, number]; tree: string; at: number }
 // Where saved lines were printed in a PDF: a page (0-based) and a box as fractions of it.
-export interface SourcePlace { page: number; rect: [number, number, number, number] }
+export interface SourcePlace {
+  page: number;
+  rect: [number, number, number, number];
+  /** Left edge followed by the right edge of each printed column, in PDF points. */
+  columnEdges?: number[];
+  /** Enclosing typeset line for whole-table alignment, in PDF points. */
+  tableLine?: [number, number];
+  /** Row boundaries, including wrapped cells, in PDF points. */
+  rowEdges?: number[];
+  /** Natural tabular size inside a legacy \resizebox, in PDF points. */
+  tableBaseWidth?: number;
+  tableBaseHeight?: number;
+  /** Space above a graphic up to the preceding object, in page points. */
+  imageClearance?: number;
+  /** Disjoint parts of an editable paragraph, in reading order. */
+  fragments?: { page: number; rect: [number, number, number, number] }[];
+}
 /** A 1-based inclusive range in a durable source snapshot. */
 export interface SourceAnchor { file: string; revision: string; lines: [number, number]; quote?: string }
 // Folders on the computer running Papilot, for choosing a location from a browser.
@@ -1549,3 +1565,23 @@ export interface ZoteroStatus { local: ZoteroLocal; account: ZoteroAccountStatus
 // search limits and OpenAlex Content API cached PDFs.
 export interface OpenAlexBudget { dailyBudgetUsd: number; dailyUsedUsd: number; dailyRemainingUsd: number; prepaidRemainingUsd: number; resetsAt: string | null }
 export interface OpenAlexStatus { configured: boolean; savedAt: number | null; budget: OpenAlexBudget | null; problem: 'revoked' | 'unreachable' | null }
+
+// Cache settings for the visual editor's AutoRecover drafts. Modeled on
+// Word's Save options: how often to write a recovery draft, where drafts are
+// kept, whether to keep the last one after closing without saving, and how to
+// clear the cached drafts.
+export interface CacheSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+  directory: string;
+  keepOnClose: boolean;
+}
+export interface CacheSettingsState extends CacheSettings {
+  defaultDirectory: string;
+  resolvedDirectory: string;
+  draftCount: number;
+  draftSize: number;
+}
+export interface RecoveryDraftFile { file: string; text: string; revision: string }
+export interface RecoveryDraft { savedAt: number; document: string; files: RecoveryDraftFile[] }
+export interface CacheClearResult { freedBytes: number; removed: number; skipped: number }

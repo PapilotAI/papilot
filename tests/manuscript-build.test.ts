@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Manuscripts, previewKey, workingTree } from '../src/server/manuscript.ts';
+import { findCommand } from '../engine/src/core/platform.mjs';
 import { PdfDocument, containsCenter } from '../engine/src/render/pdf.ts';
 import { locateMark } from '../src/server/note-location.ts';
 import type { Annotation } from '../src/shared.ts';
@@ -12,7 +13,7 @@ import type { Annotation } from '../src/shared.ts';
 const latexmk = (() => {
   try {
     execFileSync('pdflatex', ['--version'], { stdio: 'ignore' });
-    return execFileSync('which', ['latexmk'], { encoding: 'utf8' }).trim();
+    return findCommand('latexmk');
   } catch { return ''; }
 })();
 
@@ -119,13 +120,15 @@ test('manual compilation runs TeX again on unchanged sources and preserves the l
     git('init', '-q'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Initial paper');
     // Count actual compiler launches, including a failure outside the source
     // tree; changing the TeX files would conceal the unchanged-source bug.
-    fs.writeFileSync(path.join(bin, 'latexmk'), `#!${process.execPath}
+    const windows = process.platform === 'win32';
+    fs.writeFileSync(path.join(bin, windows ? 'latexmk.cjs' : 'latexmk'), `#!${process.execPath}
 const fs = require('node:fs');
 fs.appendFileSync(${JSON.stringify(calls)}, 'compile\\n');
 if (fs.existsSync(${JSON.stringify(fail)})) { console.error('Compiler temporarily unavailable'); process.exit(1); }
 const result = require('node:child_process').spawnSync(${JSON.stringify(latexmk)}, process.argv.slice(2), { stdio: 'inherit' });
 process.exit(result.status ?? 1);
 `, { mode: 0o755 });
+    if (windows) fs.writeFileSync(path.join(bin, 'latexmk.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0\\latexmk.cjs" %*\r\n`);
     process.env.PATH = bin + path.delimiter + previousPath;
     const tree = await workingTree(root);
     const first = await settled();
@@ -213,7 +216,8 @@ test('AI review freezes the task copy and repositions only a surviving passage w
     const passage = 'The task copy keeps its original claim.';
     fs.writeFileSync(path.join(root, 'main.tex'), tex(passage));
     git('init', '-q'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Initial');
-    git('worktree', 'add', '--detach', worktree, 'HEAD');
+    // Keep the fixture's LF bytes when Git for Windows checks out the task.
+    git('-c', 'core.autocrlf=false', 'worktree', 'add', '--detach', worktree, 'HEAD');
     const changed = tex('New introductory material.\\newpage\n' + passage);
     fs.writeFileSync(path.join(root, 'main.tex'), changed);
     const captured = await manuscript.captureReview(root, worktree, 'review-copy');

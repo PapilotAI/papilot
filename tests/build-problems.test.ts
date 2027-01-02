@@ -208,7 +208,12 @@ test('synctex view records become boxes on zero-based pages', () => {
 });
 
 const latexmk = (() => {
-  try { execFileSync('pdflatex', ['--version'], { stdio: 'ignore' }); execFileSync('synctex', ['help'], { stdio: 'ignore' }); return execFileSync('which', ['latexmk'], { encoding: 'utf8' }).trim(); } catch { return ''; }
+  try {
+    execFileSync('pdflatex', ['--version'], { stdio: 'ignore' });
+    execFileSync('synctex', ['help'], { stdio: 'ignore' });
+    execFileSync('latexmk', ['-version'], { stdio: 'ignore' });
+    return 'latexmk';
+  } catch { return ''; }
 })();
 
 test('a usable PDF keeps compiler errors visible by default and stop-on-error remains available', { skip: !latexmk && 'needs TeX and SyncTeX', timeout: 60000 }, async () => {

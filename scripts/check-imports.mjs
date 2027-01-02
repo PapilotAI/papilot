@@ -27,8 +27,8 @@ await server.listen({ host: '127.0.0.1', port: 0 });
 try {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 850 } });
   await context.addInitScript(() => { localStorage.setItem('papilot:setup-seen', '1'); });
-  // A browser on this computer gets the system picker; other devices browse in the page.
-  let picker = { unavailable: true }, releasePicker = () => undefined, holdNextListing = null;
+  // Web browsers browse folders in the page; the desktop app picks natively.
+  let holdNextListing = null;
   const mockApi = async route => {
     const url = new URL(route.request().url()), method = route.request().method();
     if (url.pathname.startsWith('/api/imports')) {
@@ -47,9 +47,7 @@ try {
     }
     if (url.pathname === '/api/folders/choose') {
       requests.push({ route: url.pathname, body: route.request().postDataJSON() });
-      // A picker nobody answers, such as one on another screen, keeps the request open.
-      if (picker === 'wait') { await new Promise(resolve => { releasePicker = resolve; }); return route.fulfill({ json: { path: null } }).catch(() => undefined); }
-      return route.fulfill({ json: picker });
+      return route.fulfill({ json: { unavailable: true } });
     }
     if (url.pathname === '/api/folders') {
       // Folders on the computer running Papilot; unknown paths open the nearest listed folder.
@@ -285,26 +283,17 @@ try {
   await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/large-local-paper' });
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
-  // A browser on this computer uses the system picker; cancelling it changes nothing.
-  picker = { path: null }; let before = opened();
+  // Browsers on the Papilot computer also browse in the page instead of
+  // opening a system dialog that can appear behind the browser window.
+  const before = opened();
   await browse.click();
-  await page.waitForFunction(() => !document.querySelector('.folder-field-browse[aria-busy]'));
-  assert.equal(opened(), before); assert.equal(await page.getByText('Folders on the computer running Papilot').count(), 0);
-  // Typing while the picker is open stops waiting for it, so a late choice is ignored.
-  picker = 'wait'; before = opened();
-  await browse.click();
-  await page.waitForFunction(() => document.querySelector('.folder-field-browse')?.getAttribute('aria-busy') === 'true');
-  assert.equal(await page.getByRole('dialog', { name: 'New document' }).locator('.spinner').count(), 0, 'Waiting for the picker shows no spinner');
-  await page.getByRole('dialog', { name: 'New document' }).screenshot({ animations: 'disabled', path: 'test-results/import-picker-wait.png' });
-  await field.fill('/papers/typed');
-  await page.waitForFunction(() => !document.querySelector('.folder-field-browse[aria-busy]'));
-  releasePicker(); await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(opened(), before);
-  // A folder chosen in the system picker opens directly.
-  picker = { path: '/papers/large-local-paper' };
-  await browse.click();
-  assert.deepEqual(requests.filter(request => request.route === '/api/folders/choose').at(-1).body, { title: 'Open existing folder', path: '/papers/typed' });
+  await page.getByText('Folders on the computer running Papilot').waitFor();
+  await page.getByRole('button', { name: 'Parent folder', exact: true }).click();
+  await page.getByRole('button', { name: 'large-local-paper', exact: true }).click();
+  await page.getByRole('button', { name: 'Open this folder', exact: true }).click();
   await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
+  assert.equal(requests.filter(request => request.route === '/api/folders/choose').length, 0);
+  assert.equal(opened(), before + 1);
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/large-local-paper' });
   assert.equal(requests.filter(request => request.route.endsWith('/build')).length, builds, 'Local folder selection only inspects the paper');
   result = 'failed'; failure = 'spawnSync /usr/bin/git ENOBUFS';
@@ -367,7 +356,6 @@ try {
     const choices = await phoneDialog.locator(':is(.import-copy, .import-original) .button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height));
     assert.ok(choices.length >= 4 && choices.every(height => height >= 44), JSON.stringify(choices));
     const field = await phoneDialog.locator('.folder-field').boundingBox(); assert.ok(field.height >= 44, JSON.stringify(field));
-    picker = { unavailable: true };
     await phoneDialog.getByRole('button', { name: '浏览…', exact: true }).click();
     await phoneDialog.getByRole('button', { name: 'papers', exact: true }).click();
     await phoneDialog.getByRole('button', { name: 'thesis', exact: true }).waitFor();

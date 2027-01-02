@@ -6,6 +6,17 @@
   --latex-command:#7042b2;--latex-comment:#6b7480;--latex-math:#126d65;--latex-bracket:#a34920;--latex-parameter:#a12a67}
 :root[data-theme=dark] .source-panel{--latex-command:#c7a7fa;--latex-comment:#929ba8;--latex-math:#7bd6c9;--latex-bracket:#ecb384;--latex-parameter:#eda5cb}
 
+.source-tabs{display:flex;align-items:stretch;gap:1px;flex:none;min-height:32px;padding:4px 6px 0;overflow-x:auto;border-bottom:1px solid var(--line);background:var(--bg-subtle);scrollbar-width:thin}
+.source-tab{position:relative;display:flex;align-items:center;min-width:0;max-width:180px;border-radius:7px 7px 0 0;color:var(--text-2);transition:background-color .12s,color .12s}
+.source-tab:hover{background:var(--bg-hover);color:var(--text)}
+.source-tab.active{background:var(--bg);color:var(--text);box-shadow:inset 0 1px 0 var(--line),inset 1px 0 0 var(--line),inset -1px 0 0 var(--line)}
+.source-tab-button{display:flex;align-items:center;gap:6px;min-width:0;height:28px;padding:0 4px 0 10px;border:0;background:transparent;color:inherit;font:500 12px/1 var(--sans);cursor:pointer}
+.source-tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-tab-dirty{flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
+.source-tab-close{display:grid;place-items:center;flex:none;width:22px;height:22px;margin-right:3px;border:0;border-radius:5px;background:transparent;color:var(--text-3);cursor:pointer}
+.source-tab-close:hover{background:var(--bg-active);color:var(--text)}
+.source-tab:not(.active):not(:hover) .source-tab-close{opacity:.55}
+.source-tab-button:focus-visible,.source-tab-close:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .source-panel-bar{display:none;align-items:center;gap:8px;padding:6px 10px 6px 14px;border-bottom:1px solid var(--line);background:var(--bg-subtle)}
 .source-panel-file{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 12.5px/1.35 var(--mono);color:var(--text)}
 .source-panel-save{flex:none;min-block-size:32px;padding-inline:12px}
@@ -59,7 +70,7 @@
 @media(prefers-reduced-motion:reduce){.add-source,.source-panel .cm-source-flash::after{animation:none}}
 /* One panel at a time on a phone, like New task. */
 @media(max-width:680px),(pointer:coarse){.source-panel-bar{display:flex}.source-panel-save,.source-panel-close,.source-forward{min-block-size:36px;min-inline-size:36px}}
-@media(max-width:680px){.add-source{width:40px;height:40px}.source-panel-message,.source-panel-note,.source-panel-error,.source-panel-problems{font-size:13px}.source-panel-problem{min-height:36px}}
+@media(max-width:680px){.add-source{width:40px;height:40px}.source-panel-message,.source-panel-note,.source-panel-error,.source-panel-problems{font-size:13px}.source-panel-problem{min-height:36px}.source-tabs{min-height:40px}.source-tab-button{height:36px}.source-tab-close{width:32px;height:32px}}
 
 /* The editor in a window of its own, to put on another display; its tab
    says where it is and brings it back. Phones and touch tablets open windows
@@ -80,11 +91,14 @@
 .cm-editor .cm-panel.source-find input{flex:1;min-width:0;height:28px;margin:0;padding:0 6px;border:1px solid transparent;border-radius:var(--r);outline:none;color:var(--text);background:var(--bg-muted);font:inherit}
 .cm-editor .source-find input:focus{border-color:var(--accent);background:var(--bg);box-shadow:none}
 .cm-editor .source-find input[aria-invalid=true]{border-color:var(--danger)}
-.source-find span{max-width:27%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:var(--text-2)}
+.source-find span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:var(--text-2)}
 .source-find span:not(:empty){padding-inline:3px}
-.source-find input[aria-invalid=true]~span{color:var(--danger)}
+.source-find input[aria-invalid=true]~button span{color:var(--danger)}
 .cm-editor .cm-panel.source-find button{flex:none;min-width:var(--target);height:var(--target);margin:0;padding:0 6px;border:0;border-radius:var(--r);background:transparent;color:var(--text-2);font:500 12px/1 var(--sans);white-space:nowrap}
 .cm-editor .cm-panel.source-find>div:first-child button{width:var(--target);padding:0}
+.cm-editor .cm-panel.source-find>div:first-child button[name=select]{display:flex;align-items:center;justify-content:center;width:auto;max-width:calc(27% + var(--target));padding-inline:3px;opacity:1}
+.source-find button[name=select] svg{flex:none}
+.source-find button[name=select]:disabled svg{opacity:.4}
 .cm-editor .source-find button:hover:not(:disabled){background:var(--bg-hover);color:var(--text)}
 .cm-editor .cm-panel.source-find button[aria-pressed=true]{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
 .cm-editor .source-find button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
@@ -98,7 +112,9 @@
   .cm-editor .source-find>div+div{padding-inline-start:var(--target)}
   .cm-editor .cm-panel.source-find input{height:34px;font-size:16px}
   .cm-editor .cm-panel.source-find button{height:36px}
-  .source-find span{max-width:14%;white-space:normal;line-height:1.2;max-height:2.4em;overflow-wrap:anywhere}
+  .cm-editor .cm-panel.source-find>div:first-child button[name=select]{max-width:14%}
+  .source-find button[name=select]:has(span:not(:empty)) svg{display:none}
+  .source-find span{white-space:normal;line-height:1.2;max-height:2.4em;overflow-wrap:anywhere}
 }
 @media(forced-colors:active){
   .cm-editor .cm-panel.source-find button[aria-pressed=true]{forced-color-adjust:none;background:Highlight;color:HighlightText;outline:1px solid Highlight;outline-offset:-1px}

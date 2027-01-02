@@ -41,6 +41,7 @@ try {
       if (pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
       if (pathname === '/api/runtime/requirements') return route.fulfill({ json: { platform: 'win32', checks: ['git', 'latexmk', 'synctex', 'tex-engine'].map(id => ({ id, ok: false })) } });
       if (pathname === '/api/runtime/latex') return route.fulfill({ json: { distribution: 'MiKTeX', version: '26.10', path: 'C:\\Users\\Researcher.with.a.very.long.university.username\\AppData\\Local\\Programs\\MiKTeX\\miktex\\bin\\x64' } });
+      if (pathname === '/api/cache-settings') return route.fulfill({ json: { enabled: true, intervalMinutes: 10, directory: '', keepOnClose: true, defaultDirectory: 'C:/Users/Researcher.with.a.very.long.university.username/AppData/Roaming/Papilot/cache/auto-recovery', resolvedDirectory: 'C:/Users/Researcher.with.a.very.long.university.username/AppData/Roaming/Papilot/cache/auto-recovery', draftCount: 2, draftSize: 4096 } });
       if (pathname === '/api/library/zotero') return route.fulfill({ json: { local: { chosen: 'C:\\Users\\Researcher.with.a.very.long.university.username\\OneDrive - Example University\\Zotero', state: 'ready', dataDir: 'C:\\Users\\Researcher.with.a.very.long.university.username\\OneDrive - Example University\\Zotero', items: 12408, withPdf: 9876, citationKeys: 12408 },
         account: { username: 'researcher.with.a.long.zotero.username', libraries: [{ name: null, items: 12408, withPdf: 9876, citationKeys: 12408 }, { name: 'Programming Languages and Formal Methods Reading Group', items: 2210, withPdf: 1980, citationKeys: 0 }], syncing: false, synced: 1, problem: 'unreachable' }, use: true } });
       if (pathname === '/api/library/openalex') return route.fulfill({ json: { configured: true, savedAt: 1, budget: { dailyBudgetUsd: 1, dailyUsedUsd: 0.25, dailyRemainingUsd: 0.75, prepaidRemainingUsd: 0, resetsAt: '2026-12-17T00:00:00.000Z' }, problem: null } });
@@ -134,6 +135,7 @@ try {
         }
         await category.click();
         if (name === 'latex') await page.locator('.settings-facts').last().waitFor();
+        if (name === 'cache') await page.locator('#settings-cache-enabled').waitFor();
         if (name === 'library') await page.locator('.library-metrics').last().waitFor();
         if (name === 'experiments') await expect(page.locator('.phitex-experiment').getByRole('switch')).toBeChecked();
         if (name === 'updates') await page.locator('.settings-content-updates [role=alert]').waitFor();

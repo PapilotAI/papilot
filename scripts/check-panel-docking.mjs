@@ -142,7 +142,9 @@ try {
   await expect(home).toHaveAttribute('data-dock', 'float');
   s = await box(home); p = await box(pages);
   const a = await box(layout);
-  assert.equal(Math.round(p.width), Math.round(a.width), 'the pages take the whole area');
+  const sourceRail = page.locator('.panel-source-column');
+  const railWidth = await sourceRail.count() ? (await box(sourceRail)).width : 0;
+  assert.equal(Math.round(p.width), Math.round(a.width - railWidth), 'the pages take the whole area');
   assert.ok(s.x > p.x && s.right < p.right && s.y > p.y, 'the panel floats inside the area');
   assert.notEqual(await home.evaluate(element => getComputedStyle(element).boxShadow), 'none');
   await shot('float');
@@ -324,6 +326,19 @@ try {
   await page.getByRole('button', { name: /^Manuscript/ }).first().click();
   await expect(words).toBeVisible();
   await expect.poll(() => tabs(home)).toEqual(['new*', 'source', 'chat:ask-1', 'chat:ask-2']);
+  // The separate source column belongs to the manuscript. Check that it
+  // survives hiding the panels before switching to a task's chat.
+  const sourceToggle = page.locator('.source-panel-toggle');
+  const wasOpen = await sourceToggle.getAttribute('aria-pressed') === 'true';
+  if (!wasOpen) await sourceToggle.click();
+  await expect(sourceRail).toBeVisible();
+  await page.getByRole('button', { name: 'Hide panels', exact: true }).click();
+  await expect(home).toBeHidden();
+  await expect(sourceRail).toBeVisible();
+  assert.equal(Math.round((await box(pages)).width), Math.round((await box(layout)).width - (await box(sourceRail)).width));
+  await page.getByRole('button', { name: 'Show panels', exact: true }).click();
+  await expect(home).toBeVisible();
+  if (!wasOpen) await sourceToggle.click();
   // A source in front, as the author edits it beside a task, stays there.
   await page.locator('.task-row', { hasText: 'Which model are you' }).locator('.task-link').click();
   await tab('source').click();
@@ -343,6 +358,7 @@ try {
   await hide.click();
   await expect(layout).toHaveAttribute('data-hidden');
   await expect(home).toBeHidden();
+  await expect(sourceRail).toHaveCount(0);
   assert.equal(Math.round((await box(pages)).width), Math.round((await box(layout)).width));
   await page.getByRole('button', { name: 'Show panels', exact: true }).click();
   await expect(home).toBeVisible();

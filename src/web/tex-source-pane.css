@@ -1,0 +1,28 @@
+/* Docked editable LaTeX source to the left of the rendered page. */
+.tex-source-pane{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--bg);--latex-command:#7042b2;--latex-comment:#6b7480;--latex-math:#126d65;--latex-bracket:#a34920;--latex-parameter:#a12a67}
+:root[data-theme=dark] .tex-source-pane{--latex-command:#c7a7fa;--latex-comment:#929ba8;--latex-math:#7bd6c9;--latex-bracket:#ecb384;--latex-parameter:#eda5cb}
+.tex-source-pane-file{display:flex;align-items:center;gap:6px;flex:none;min-height:30px;padding:4px 6px 4px 10px;border-bottom:1px solid var(--line);background:var(--bg-subtle);color:var(--text-2);font-size:11.5px}
+.tex-source-pane-file>svg{flex:none;color:var(--accent)}
+.tex-source-pane-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-family:var(--mono);font-size:11.5px}
+.tex-source-pane-dirty{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.tex-source-pane-save,.tex-source-pane-edit{flex:none;display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 7px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--text-2);font:500 11px/1 var(--sans);cursor:pointer}
+.tex-source-pane-save{color:var(--text)}
+.tex-source-pane-edit{padding:0;width:22px}
+.tex-source-pane-save:hover:not(:disabled),.tex-source-pane-edit:hover{background:var(--bg-hover);color:var(--text)}
+.tex-source-pane-save:disabled{opacity:.42;cursor:default}
+.tex-source-pane-editor{position:relative;flex:1;min-height:0;overflow:hidden}
+.tex-source-pane-editor[hidden]{display:none}
+.tex-source-pane-editor>.cm-editor{position:absolute;inset:0}
+.tex-source-pane-error{margin:0;padding:7px 10px;border-bottom:1px solid var(--line);color:var(--danger);font:12px/1.45 var(--sans);overflow-wrap:anywhere;background:var(--bg)}
+.tex-source-pane-error .note-link{margin-left:4px;color:var(--text)}
+.tex-source-pane-status{margin:0;padding:5px 10px;border-bottom:1px solid var(--line);color:var(--text-3);font:11.5px/1.4 var(--sans)}
+.tex-source-pane-empty{margin:0;padding:20px 14px;color:var(--text-3);font:12px/1.5 var(--sans)}
+/* Panel layout: source column header. */
+.mirror-x{display:inline-flex;transform:scaleX(-1)}
+.panel-source-column{grid-row:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--bg);border-right:1px solid var(--line)}
+.panel-source-head{display:flex;align-items:center;gap:6px;flex:none;min-height:var(--toolbar-height);padding:0 10px;border-bottom:1px solid var(--line);background:var(--bg-subtle);color:var(--text-2)}
+.panel-source-head>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 12px/1.2 var(--sans)}
+.panel-source-head>svg{color:var(--accent);flex:none}
+.panel-source-body{flex:1;min-height:0;display:flex;flex-direction:column}
+.panel-source-body .source-tabs{min-height:30px}
+@media(max-width:680px),(pointer:coarse){.tex-source-pane-save,.tex-source-pane-edit{height:28px}.tex-source-pane-save{padding:0 10px}.tex-source-pane-edit{width:28px}}

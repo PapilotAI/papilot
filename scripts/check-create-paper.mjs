@@ -49,8 +49,7 @@ try {
     let fail = !desktop;
     let releaseCreation;
     const creationGate = new Promise(resolve => { releaseCreation = resolve; });
-    // A browser on another device cannot show the system picker and browses in the page instead.
-    let picker = { unavailable: true };
+    // Web browsers browse folders in the page; the desktop app picks natively.
     await context.route('**/api/**', async route => {
       const url = new URL(route.request().url());
       if (url.pathname === '/api/projects/create-defaults') return route.fulfill({ json: { parent } });
@@ -61,7 +60,7 @@ try {
         const project = { id: 'created-' + mode, name: body.name, path: body.parent + (mode === 'windows' ? '\\' : '/') + body.name, createdAt: 1 };
         state.projects = [project]; return route.fulfill({ json: project });
       }
-      if (url.pathname === '/api/folders/choose') { assert.equal(desktop, false, 'Desktop uses its own folder picker'); return route.fulfill({ json: picker }); }
+      if (url.pathname === '/api/folders/choose') { assert.equal(desktop, false, 'Desktop uses its own folder picker'); requests.push({ route: url.pathname, body: route.request().postDataJSON() }); return route.fulfill({ json: { unavailable: true } }); }
       if (url.pathname === '/api/folders') {
         const current = route.request().postDataJSON().path.replace(/\/$/, '') || '/';
         return route.fulfill({ json: { path: current, parent: current === '/' ? null : current.slice(0, current.lastIndexOf('/')) || '/', folders: current === '/home/author' ? [{ name: 'papers', path: '/home/author/papers' }] : [] } });
@@ -110,10 +109,14 @@ try {
       await dialog.getByRole('button', { name: 'Use this folder', exact: true }).click();
       assert.equal(await target.textContent(), '/home/author/papers/研究论文');
       assert.equal(requests.length, 0, 'Choosing a folder does not create the paper');
-      // A browser on the Papilot computer uses the system picker.
-      picker = { path: parent };
+      // Browsers on the Papilot computer also browse in the page, so the
+      // picker can never open behind the window.
       await browse.click();
-      await page.waitForFunction(parent => document.querySelector('[name=parent]')?.value === parent, parent);
+      await dialog.getByRole('button', { name: 'Parent folder', exact: true }).click();
+      await dialog.getByRole('list', { name: parent, exact: true }).waitFor();
+      await dialog.getByRole('button', { name: 'Use this folder', exact: true }).click();
+      assert.equal(await location.inputValue(), parent);
+      assert.equal(requests.filter(request => request.route === '/api/folders/choose').length, 0);
     }
     const creationRequest = page.waitForRequest('**/api/projects/create');
     await dialog.getByRole('button', { name: 'Create document', exact: true }).click();

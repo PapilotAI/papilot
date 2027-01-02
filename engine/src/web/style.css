@@ -3008,3 +3008,21 @@ body {
 .markdown-side .markdown-empty { color: var(--text-3); font: italic 13px/1.5 var(--sans); }
 .markdown-side .markdown-image { color: var(--text-3); font-style: italic; }
 .markdown-side .katex-display { overflow-x: auto; overflow-y: hidden; }
+
+/* The manuscript Changes tab pages through aligned before/after pairs. */
+:root[data-papilot-paged] #paper:has(.compare-view) {
+  scroll-snap-type: y mandatory;
+  scroll-padding: calc(var(--paper-top) + 25px) 0 0;
+  container-type: size;
+}
+:root[data-papilot-paged] .compare-row {
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  min-height: calc(100cqh + 90px);
+  align-content: start;
+  grid-template-rows: max-content;
+  align-items: start;
+}
+
+:root[data-papilot-paged] .compare-gutter{align-self:stretch}
+:root[data-papilot-paged] .compare-head{position:sticky;top:0;z-index:4;background:var(--bg)}

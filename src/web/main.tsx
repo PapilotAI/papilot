@@ -22,12 +22,12 @@ import { ShareDialog } from './share-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
 import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton, noteDraft, type NoteDraft, type PdfNoteActions } from './pdf-suggestion.tsx';
-import { Component, StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { ignorePattern, uncommittedFiles } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TaskCommitReview, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, TypstInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, SourceFile, SourcePlace, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, noteTitle, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -40,9 +40,8 @@ import { ReadRequest, canStreamUpdates, taskSyncRevision } from './refresh.ts';
 import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey } from './storage.ts';
 import { requestId } from './request-id.ts';
 import { readPlace, savePlace } from './places.ts';
-import { ModeSwitch, type PdfMode } from './mode-switch.tsx';
+import { ModeSwitch, PageLayoutButtons, type PageLayout, type PdfMode } from './mode-switch.tsx';
 import { PaperFiles, PaperNavigation, type PaperTarget } from './paper-reference.tsx';
-import type { SourcePlace } from '../shared.ts';
 import { ReviewFrame, type ReviewSources } from './review-frame.tsx';
 import { AiReviewView } from './ai-review.tsx';
 import { keepDialogFocus, lostTaskListFocus, taskMenuKey } from './focus.ts';
@@ -54,6 +53,9 @@ import { BrandIcon } from './brand-icon.tsx';
 import { UpdateNotice, versionLabel } from './update-notice.tsx';
 import { chooseDirectory, DesktopWindowChrome, nativeFolders } from './desktop-chrome.tsx';
 import { MainFileDialog } from './main-file-dialog.tsx';
+import { VisualEditor, type VisualEditorHandle } from './visual-editor.tsx';
+import { locateSourceTarget, type SourceLocateContext } from './source-locate.ts';
+import { TexSourcePane } from './tex-source-pane.tsx';
 import { PaperDialog } from './paper-dialog.tsx';
 import { HostAccountMenu } from './host-account-menu.tsx';
 import { ConnectAuthProvider } from './connect/provider.tsx';
@@ -67,6 +69,7 @@ import { ProblemsButton, fixRequest, type ProblemsHandle } from './build-problem
 import { addLibraryCitation, type SourceJump, useSourceEdit } from './source-panel.tsx';
 import type { CitationSuggestion, LibraryCitationLocation, LibraryReport, LibraryWorkTarget } from '../shared.ts';
 import { removeEvidence } from './library-evidence.tsx';
+import { findPicked, lineSpan } from './source-match.ts';
 import type { OpenSource, ReviewChanges } from '../../engine/src/web/review-events.ts';
 import { useTheme } from './theme.tsx';
 import { SettingsDialog, type SettingsInitialPage } from './settings.tsx';
@@ -138,7 +141,7 @@ import { isPointerActivatedClick, PendingSidebarMutations, switchArchiveView, us
 import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
 import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
-import type { OutlineItem, PdfHandle, PdfHistoryActions, PdfTarget, Rect } from './pdf-view.tsx';
+import type { OutlineItem, PaperViewport, PdfHandle, PdfHistoryActions, PdfTarget, Rect, Target } from './pdf-view.tsx';
 import './style.css';
 import './markdown-rich.css';
 import './note-controls.css';
@@ -982,9 +985,11 @@ type ManuscriptHandle = NotesHandle & { showDocument: () => void; show: (note: A
 // The manuscript's pages: its PDF, or its uncommitted changes. New task and
 // the source editor are panels beside it (panel-groups.tsx), which the page
 // owns so that they stay while a task is open.
-function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenceFocus, onEvidenceShown, onOpenTask, returnedPlace, onPlaceShown, notesRequest, navigationGuard, project, data, error, setView, region, setRegion, active, setActive, actions, importNotes, tools, share, panelControls, navigation, onGit, writer, reportError, onFixProblems, diagnoseBuild, pdf, docView, source, problems, review, modeRef, showPanel }: { returnedPlace?: string; onPlaceShown: (id: string) => void; notesRequest?: number; navigationGuard: React.Ref<ManuscriptHandle>; onFixProblems?: (request: string) => void; diagnoseBuild?: (failureId: string) => Promise<BuildRepairResult>; navigation?: React.ReactNode; tools?: React.ReactNode; share?: React.ReactNode; panelControls?: React.ReactNode; onGit: (status: GitStatus) => void; writer?: CommitMessageChoice; reportError: (error: unknown) => void; project: Project; data: Manuscript | null; error: string; setView: (view: ManuscriptPanel) => void; region: boolean; setRegion: (on: boolean) => void; active: string; setActive: (id: string) => void; actions: NoteActions; importNotes?: NotesImportAction; onOpenTask: (id: string) => void; evidenceActions?: EvidenceActions; evidenceFocus?: { id: string; at: number } | null; onEvidenceShown?: () => void;
-  initialTarget?: PdfTarget;
-  visibleChecks: string;
+function ManuscriptView({ mobileActions, evidenceActions, evidenceFocus, onEvidenceShown, initialTarget, visibleChecks, onOpenTask, returnedPlace, onPlaceShown, notesRequest, navigationGuard, project, data, error, setView, region, setRegion, active, setActive, actions, importNotes, tools, share, panelControls, navigation, sourceToggle, onGit, writer, reportError, onFixProblems, diagnoseBuild, pdf, docView, source, problems, review, modeRef, showPanel, onInspectSource, onOpenSourcePane, onSourcePeek }: { returnedPlace?: string; onPlaceShown: (id: string) => void; notesRequest?: number; navigationGuard: React.Ref<ManuscriptHandle>; onFixProblems?: (request: string) => void; diagnoseBuild?: (failureId: string) => Promise<BuildRepairResult>; navigation?: React.ReactNode; sourceToggle?: React.ReactNode; tools?: React.ReactNode; share?: React.ReactNode; panelControls?: React.ReactNode; onGit: (status: GitStatus) => void; writer?: CommitMessageChoice; reportError: (error: unknown) => void; project: Project; data: Manuscript | null; error: string; setView: (view: ManuscriptPanel) => void; region: boolean; setRegion: (on: boolean) => void; active: string; setActive: (id: string) => void; actions: NoteActions; importNotes?: NotesImportAction; onOpenTask: (id: string) => void; evidenceActions?: EvidenceActions; evidenceFocus?: { id: string; at: number } | null; onEvidenceShown?: () => void; initialTarget?: PdfTarget; visibleChecks: string;
+  mobileActions: HTMLDivElement | null;
+  onInspectSource?: (target: Target, key?: string) => void;
+  onOpenSourcePane?: () => void;
+  onSourcePeek?: (peek: null | { file: string; text: string; lines: [number, number]; word?: [number, number] }) => void;
   pdf: React.RefObject<PdfHandle | null>; docView: React.RefObject<DocumentViewHandle | null>; source: ReturnType<typeof useSourceEdit>; problems: React.RefObject<ProblemsHandle | null>; review: React.RefObject<ReviewSources | null>; modeRef: React.RefObject<PdfMode>;
   /** Brings New task or the source editor forward, wherever it is. */
   showPanel: (panel: 'task' | 'source', focus?: boolean) => void }) {
@@ -1031,7 +1036,9 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
   }, [pdf]);
   const markdownDoc = Boolean(project.origin || (build?.document && isMarkdown(build.document)));
   const typstLiveUrl = useTypstLivePreview({ projectId: project.id, document: build?.document, buildKey: build?.key, draft: source.draft, token });
+  const visualGuard = useRef<(() => boolean) | null>(null);
   useImperativeHandle(navigationGuard, () => ({ save: async () => {
+    if (visualGuard.current && !visualGuard.current()) return false;
     if (pdf.current && !await pdf.current.save()) return false;
     if (docView.current && !await docView.current.save()) return false;
     if (notesPanel.current && !await notesPanel.current.save()) return false;
@@ -1067,8 +1074,54 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
   }
   // PDF or Changes stays as the author left it when they come back to the paper.
   const [mode, showMode] = useState<PdfMode>(() => !initialTarget && !isPlayground && readPlace('mode:' + project.id) === 'changes' ? 'changes' : 'pdf'), [committing, setCommitting] = useState(false);
+  const [visual, setVisual] = useState(false);
+  const [pageLayout, setPageLayout] = useState<PageLayout>({ continuous: true, paired: false });
+  const [visualPage, setVisualPage] = useState(1);
+  const [visualViewport, setVisualViewport] = useState<PaperViewport>();
+  const pdfReturn = useRef<PaperViewport | undefined>(undefined);
+  const visualEditorRef = useRef<VisualEditorHandle>(null);
+  // A click in the docked TeX source locates its word, image or table. In
+  // visual mode it stays in the editor and highlights that block; in PDF mode
+  // the PDF viewer handles the same request through its own ref.
+  useEffect(() => {
+    const onLocate = (event: Event) => {
+      const detail = (event as CustomEvent<{ place?: SourcePlace | null; context?: SourceLocateContext }>).detail;
+      if (!visual || !detail?.place || !detail.context) return;
+      visualEditorRef.current?.revealSource(detail.context, detail.place);
+    };
+    window.addEventListener('papilot:source-locate', onLocate);
+    return () => window.removeEventListener('papilot:source-locate', onLocate);
+  }, [visual]);
+  // The source passage at the top of the visual page; leaving visual mode
+  // reopens the PDF at that page rather than where editing started.
+  const visualReading = useRef<{ file: string; lines: [number, number] } | null>(null);
+  const visualExit = useRef(0);
+  function revealVisualPlace(place: SourcePlace) {
+    let frames = 0;
+    const reveal = () => {
+      if (pdf.current) { pdf.current.showPlace(place.page, place.rect, { keep: true }); return; }
+      if (frames++ < 120) requestAnimationFrame(reveal);
+    };
+    requestAnimationFrame(reveal);
+  }
+  function exitVisual(toPdf: boolean) {
+    const reading = visualReading.current;
+    visualReading.current = null;
+    const token = ++visualExit.current;
+    pdfReturn.current = toPdf ? visualEditorRef.current?.viewport() : undefined;
+    setVisual(false);
+    onSourcePeek?.(null);
+    if (pdfReturn.current || !toPdf || !reading || !build?.key) return;
+    const key = build.key, projectId = project.id;
+    void api<{ place: SourcePlace | null }>(`/projects/${encodeURIComponent(projectId)}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(reading.file)}&start=${reading.lines[0]}&end=${reading.lines[1]}`)
+      .then(result => {
+        if (visualExit.current === token && result.place) revealVisualPlace(result.place);
+      }, () => undefined);
+  }
   const setMode = (value: PdfMode) => {
     if (isPlayground && value === 'changes') { window.dispatchEvent(new CustomEvent('papilot:playground-open', { detail: 'example-clarity' })); return; }
+    if (visualGuard.current && !visualGuard.current()) return;
+    if (visual) exitVisual(value === 'pdf');
     showMode(value); savePlace('mode:' + project.id, value); };
   // The last build's problems sit beside Recompile and open only when asked;
   // in Changes, moving to a changed line in the editor shows its change.
@@ -1084,17 +1137,38 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
   // The button always says how many notes are saved, and pops as more arrive.
   const notesLabel = notes.length ? `${t('My notes')} · ${markdownDoc ? tn(notes.length, 'Note on the document', '{n} notes on the document') : tn(notes.length, 'Note on the PDF', '{n} notes on the PDF')}` : t('My notes');
   const notesButton = <button type="button" data-notes-home="library" className={'icon-button' + (readingNotes ? ' active' : '')} aria-label={notesLabel} title={notesLabel} aria-pressed={readingNotes} onClick={() => { if (readingNotes) void closeReadingNotes(); else { setActive(''); setReadingNotes(true); } }}><Icon name="notes" size={16}/>{notes.length > 0 && <span className="notes-count" aria-hidden="true">{notes.length}</span>}</button>;
-  const pdfTools = <>{tools}{problemsButton}{notesButton}{share}{panelControls}</>;
+  // On narrow phones the existing app bar has room beside Share. Keep
+  // the same notes button reachable while PDF history is visible.
+  const compactPhone = useMedia('(max-width: 430px)');
+  const pdfTools = <>{tools}{problemsButton}{compactPhone && mobileActions && build?.key && !visual && !markdownDoc
+    ? createPortal(notesButton, mobileActions) : notesButton}{share}{panelControls}</>;
   // Uncommitted commits every changed file; the Git panel chooses files.
   const uncommitted = uncommittedFiles(git).map(file => file.path);
   const reloadGit = () => void api<GitStatus>(`/projects/${project.id}/git`).then(onGit, () => undefined);
   const commitButton = uncommitted.length > 0 && <button type="button" className="button primary commit-all" title={t('Commit all uncommitted changes')} onClick={() => setCommitting(true)}><Icon name="commit" size={14}/><span>{t('Commit…')}</span></button>;
   const [outline, setOutline] = useState<OutlineItem[]>([]), [section, setSection] = useState(-1);
-  const switcher = <>{navigation}<ModeSwitch mode={mode} onMode={async value => {
-    if (!await closeReadingNotes()) return;
+  const toggleVisual = async () => {
+    if (!build?.document) return;
+    if (visual) { setMode('pdf'); return; }
+    if (mode === 'changes' && !await closeReadingNotes()) return;
     source.cancelForwardSearch();
-    setMode(value);
-  }}/>
+    const currentPage = pdf.current?.currentPage?.() ?? readPlace<{ page?: number }>(place)?.page ?? 1;
+    setMode('pdf');
+    visualReading.current = null;
+    const viewport = pdf.current?.viewport();
+    setVisualViewport(viewport);
+    setVisualPage(viewport?.page ?? currentPage);
+    visualExit.current++;
+    setVisual(true);
+    // Respect a collapsed source column when transferring the reader viewport.
+
+    window.dispatchEvent(new Event('papilot:project-tree-open'));
+    if (!viewport) onOpenSourcePane?.();
+  };
+  const visualSwitch = !markdownDoc ? { active: visual, disabled: !build?.document, onToggle: () => void toggleVisual() } : undefined;
+  const switcher = <>{navigation}{sourceToggle}<ModeSwitch mode={mode} visual={visualSwitch} onMode={async value => { if (!await closeReadingNotes()) return; source.cancelForwardSearch(); setMode(value); }}/>
+    {!markdownDoc && <PageLayoutButtons layout={pageLayout} compare={mode === 'changes'} onChange={setPageLayout}/>}
+
   </>;
   const numbered = notes.map((note, index) => ({ note, number: index + 1 }));
   const isPhone = useMedia('(max-width: 680px)');
@@ -1112,9 +1186,17 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
   }
   return <>
     {mode === 'changes' ? <section className="manuscript-pages" aria-label={t('Uncommitted changes in the PDF')}>
-      <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButton}{pageTools}</>} onDecided={reloadGit}
+      <ReviewFrame key={'changes:' + project.id} changesOf={project.id} paged={!pageLayout.continuous} lead={switcher} tools={<>{commitButton}{pageTools}</>} onDecided={reloadGit}
         sources={review} onOpenSource={request => { source.reveal(request.file, request.lines, request.marks); showPanel('source'); return true; }}
         onCurrentChange={change => { if (!phone()) void source.follow(change, () => showPanel('source')); }}/>
+    </section> : visual && build?.document && !markdownDoc ? <section className="manuscript-pages visual-pages" data-undo-scope="none" aria-label={t('Visual editor')}>
+      {error && <div className="manuscript-note error" role="alert">{error}</div>}
+      {build.status === 'failed' && build.key && <div className="manuscript-note error brief" role="alert"><span>{t('The latest changes did not compile. This is the last PDF that did.')}</span><button type="button" className="note-link" onClick={() => problems.current?.open()}>{t('Show problems')}</button></div>}
+      <VisualEditor api={api} projectId={project.id} document={build.document} version={`${build.tree}:${build.key}`} buildKey={build.key} building={build.status === 'building'} pages={build.pages} initialPage={visualPage} initialViewport={visualViewport} pageLayout={pageLayout} leaveGuard={visualGuard} controller={visualEditorRef} lead={switcher} tools={pdfTools}
+        onSaved={() => window.dispatchEvent(new Event('papilot:manuscript'))}
+        onSourcePreview={onSourcePeek}
+        onReadingSource={source => { visualReading.current = source; }}
+        onLocate={onOpenSourcePane}/>
     </section> : <section ref={pages} className="manuscript-pages" data-undo-scope="manuscript" data-undo-project={project.id} aria-label={markdownDoc ? t('Document') : t('PDF preview')} aria-busy={!build || build.status === 'building'}>
       {!build?.key && <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={markdownDoc ? t('Document controls') : t('PDF controls')}>{switcher}<div className="pdf-toolbar-spacer"/>{pdfTools}</div>}
       {error && <div className="manuscript-note error" role="alert">{error}</div>}
@@ -1133,12 +1215,14 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
           noteActions={pdfNoteActions(actions)}
           history={actions.history} onOpenTask={onOpenTask}
           onSource={isPhone ? undefined : lines => { showPanel('source'); source.reveal(build.document!, lines, []); }}/>
-        : build?.key ? <Suspense fallback={<div className="review-loading"><p role="status">{t('Opening the PDF…')}</p></div>}><PdfView key={place} ref={attachPdf} place={place} pdfKey={build.key} url={typstLiveUrl ?? pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${build.key}`)} words={typstLiveUrl ? undefined : wordAsset(`/api/projects/${project.id}/manuscript/words?key=${build.key}`)} keyedNotes revealNote={returnedPlace} onNoteShown={onPlaceShown} notes={numbered} active={active} region={region} setRegion={setRegion} group={actions.group} onGroupChange={actions.setGroup} markingDisabled={actions.sending}
+        : build?.key ? <Suspense fallback={<div className="review-loading"><p role="status">{t('Opening the PDF…')}</p></div>}><PdfView key={place} ref={attachPdf} fromEditor={pdfReturn} pageLayout={pageLayout} onPageLayout={setPageLayout} place={place} pdfKey={build.key} url={typstLiveUrl ?? pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${build.key}`)} words={typstLiveUrl ? undefined : wordAsset(`/api/projects/${project.id}/manuscript/words?key=${build.key}`)} keyedNotes revealNote={returnedPlace} onNoteShown={onPlaceShown} notes={numbered} active={active} region={region} setRegion={setRegion} group={actions.group} onGroupChange={actions.setGroup} markingDisabled={actions.sending}
           inFlightMarks={data?.inFlightMarks} onOpenTask={onOpenTask} margin={evidence.length && evidenceActions ? page => <PaperEvidence marks={evidence.filter(mark => mark.page === page)} actions={evidenceActions} focus={shownEvidence}/> : undefined}
           initialTarget={initialTarget}
           anchorApi={(action, body) => api(`/projects/${project.id}/manuscript/anchors${action === 'resolve' ? '/resolve' : ''}`, body)}
           history={actions.history} noteActions={pdfNoteActions(actions)} onDeselect={() => setActive('')} onNavigate={source.cancelForwardSearch}
           onCreate={actions.add} onSelect={async note => { if (await closeReadingNotes()) setActive(note.id); }} outline={outline} section={section} onOutline={setOutline} onSection={setSection} lead={switcher} tools={pdfTools}
+          onInspectSource={onInspectSource}
+          objectEdit={!markdownDoc && !typstLiveUrl && build.document && /\.tex$/i.test(build.document) ? { api, projectId: project.id, document: build.document, pages: build.pages ?? [] } : undefined}
           onSource={async (target, key) => { if (!await closeReadingNotes()) return; setActive(''); showPanel('source'); void source.open(target, key); }} passage={source.passage}/></Suspense>
         : !error && build?.status !== 'failed' && <div className="review-placeholder"><div className="placeholder-icon"><span className="spinner large"/></div><h2>{markdownDoc ? t('Loading…') : t('Compiling the PDF…')}</h2></div>}
       {returnedPlace && active === returnedPlace && notes.some(note => note.id === returnedPlace && note.key !== build?.key) && <div className="manuscript-note" role="status"><NotePlacementWarning/></div>}
@@ -1388,6 +1472,24 @@ function App() {
   // lasts until Papilot is closed, so one switch never changes the default.
   // The side panels: New task, the source editors and chats, as tab groups.
   const panels = usePanelLayout();
+  // The docked source column to the left of the rendered page.
+  const [texPaneOpen, setTexPaneOpen] = useState(() => {
+    const saved = browserStorage.getItem('papilot:tex-pane-open');
+    if (saved === '1' || saved === '0') return saved === '1';
+    return typeof window !== 'undefined' && window.innerWidth >= 1500;
+  });
+  const [texPaneWidth, setTexPaneWidth] = useState<number | undefined>(() => {
+    const saved = Number(browserStorage.getItem('papilot:tex-pane-width'));
+    return Number.isFinite(saved) && saved >= 260 ? saved : undefined;
+  });
+  useEffect(() => { browserStorage.setItem('papilot:tex-pane-open', texPaneOpen ? '1' : '0'); }, [texPaneOpen]);
+  useEffect(() => {
+    if (texPaneWidth === undefined) browserStorage.removeItem('papilot:tex-pane-width');
+    else browserStorage.setItem('papilot:tex-pane-width', String(texPaneWidth));
+  }, [texPaneWidth]);
+  const texDrafts = useRef(new Map<string, { text: string; revision: string }>());
+  const [sourceOverride, setTexPeekOverride] = useState<{ scope: string; preview?: boolean; file: string; text: string; lines: [number, number]; word?: [number, number] } | null>(null);
+  const texPeekRequest = useRef(0);
   const desktopBrowser = Boolean(window.papilotDesktop?.browser);
   const [browserSnapshot, setBrowserSnapshot] = useState<ProjectBrowserSnapshot | null>(null);
   const [browserControl, setBrowserControl] = useState<BrowserControlSnapshot | null>(null);
@@ -1477,6 +1579,7 @@ function App() {
   const [editingPaper, setEditingPaper] = useState<Project | null>(null);
   // The open paper's Overleaf dialog: linking it, or its sync's details.
   const [overleafOpen, setOverleafOpen] = useState(false);
+  const [mobileActions, setMobileActions] = useState<HTMLDivElement | null>(null);
   const [manuscriptView, setManuscriptView] = useState<ManuscriptPanel>(() => window.matchMedia('(max-width: 680px)').matches ? 'pdf' : 'task');
   const manuscriptNavigationGuard = useRef<ManuscriptHandle>(null);
   const readerNavigationGuard = useRef<() => boolean>(null);
@@ -3409,6 +3512,11 @@ function App() {
   // change in Changes, in a tab that stays while a task is open. In Changes,
   // moving to a changed line in the editor shows its change.
   const manuscriptPdf = useRef<PdfHandle>(null), manuscriptDoc = useRef<DocumentViewHandle>(null), manuscriptProblems = useRef<ProblemsHandle>(null), manuscriptReview = useRef<ReviewSources>(null), manuscriptMode = useRef<PdfMode>('pdf');
+  const sourcePlaceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelCursorJump = useCallback(() => {
+    clearTimeout(sourcePlaceTimer.current);
+    sourcePlaceTimer.current = undefined;
+  }, []);
   const liveMarkdownFile = shownManuscript?.build.document && isMarkdown(shownManuscript.build.document) ? shownManuscript.build.document : undefined;
   const liveTypstDoc = Boolean(shownManuscript?.build.document && isTypst(shownManuscript.build.document));
   const manuscriptSource = useSourceEdit({ api, projectId: project?.id ?? '', build: shownManuscript?.build, head: shownManuscript?.git?.head?.hash ?? null, pdf: manuscriptPdf, liveFile: liveMarkdownFile, liveAll: liveTypstDoc,
@@ -3429,15 +3537,86 @@ function App() {
         requestAnimationFrame(open);
       });
     },
+    onCancelCursorJump: cancelCursorJump,
     onShowInPdf: manuscriptOpen ? jump => {
+      // Explicit source jumps own the history entry, even if an earlier
+      // cursor lookup finishes after the user presses Back.
+      cancelCursorJump();
       panels.setFilled(null);
       manuscriptNavigationGuard.current?.showSource(jump);
     } : undefined,
-    onLine: (file, line) => {
+    onLine: (file, line, column, text) => {
       if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line);
       else if (file === liveMarkdownFile) manuscriptDoc.current?.revealLine(line);
+      else if (project && !liveTypstDoc && shownManuscript?.build.key) {
+        // Cursor moves in the source follow the clicked word, image or table
+        // on the PDF (or inside the visual editor), debounced so rapid arrow
+        // keys only place the position they settle on.
+        const key = shownManuscript.build.key, projectId = project.id;
+        cancelCursorJump();
+        const timer = setTimeout(() => {
+          const near = Math.max(0, (manuscriptPdf.current?.currentPage?.() ?? 1) - 1);
+          void locateSourceTarget(api, { projectId, key, file, text, line, column, near })
+            .then(result => {
+              if (sourcePlaceTimer.current !== timer || !result.place || manuscriptSource.tab?.file !== file || shownManuscript?.build.key !== key) return;
+              window.dispatchEvent(new CustomEvent('papilot:source-locate', { detail: { place: result.place, context: result.context } }));
+              manuscriptPdf.current?.showPlace(result.place.page, result.place.rect, { keep: true });
+            });
+        }, 260);
+        sourcePlaceTimer.current = timer;
+      }
     } });
+  useEffect(() => cancelCursorJump, [cancelCursorJump, project?.id, shownManuscript?.build.key, manuscriptSource.tab?.file]);
   useEffect(() => { setSourceBuilding(manuscriptSource.building); }, [manuscriptSource.building]);
+  const sourceScope = JSON.stringify([project?.id, shownManuscript?.build.key, shownManuscript?.build.document]);
+  const texPeekOverride = sourceOverride?.scope === sourceScope ? sourceOverride : null;
+  useEffect(() => {
+    setTexPeekOverride(null);
+    return () => { texPeekRequest.current++; };
+  }, [sourceScope]);
+  const openSourcePane = () => {
+    setTexPaneOpen(true);
+  };
+  // Locate a PDF double-click in the source peek only; the side panels (AI,
+  // chats and tasks) stay exactly as they were.
+  const inspectSource = (target: Target, key?: string) => {
+    openSourcePane();
+    setTexPeekOverride(null);
+    const owner = ++texPeekRequest.current, buildKey = key ?? shownManuscript?.build.key, current = project?.id;
+    if (!buildKey || !current) return;
+    void api<{ source: SourceFile | null }>(`/projects/${encodeURIComponent(current)}/manuscript/source/locate`, {
+      key: buildKey, page: target.page, rect: target.rect, rects: target.rects, quote: target.quote, ...(isPlayground && target.word ? { word: target.word } : {}),
+    }).then(result => {
+      if (texPeekRequest.current !== owner || !result.source) return;
+      const { file, focus, passage, drifted } = result.source;
+      const text = result.source.text.replace(/\r\n/g, '\n');
+      // Use the same normalized offsets as CodeMirror. A stale PDF or a
+      // point in whitespace can still show its line without guessing a word.
+      const word = drifted || (target.point && !target.word) ? null
+        : findPicked(text, lineSpan(text, focus), target) ?? findPicked(text, lineSpan(text, passage), target);
+      setTexPeekOverride({ scope: sourceScope, file, text, lines: focus, word: word ?? undefined });
+    }, () => undefined);
+  };
+  const showSourcePlace = (place: SourcePlace, context?: SourceLocateContext) => {
+    window.dispatchEvent(new CustomEvent('papilot:source-locate', { detail: { place, context } }));
+    manuscriptPdf.current?.showPlace(place.page, place.rect, { keep: true });
+  };
+  const dockedPeek = texPeekOverride ?? manuscriptSource.peek;
+  const dockedFile = dockedPeek?.file || shownManuscript?.build.document || shownManuscript?.document;
+  const dockedKey = JSON.stringify([project?.id, dockedFile]);
+  const sourcePane = project && manuscriptOpen && !task ? {
+    open: texPaneOpen,
+    width: texPaneWidth,
+    title: dockedFile || t('LaTeX source'),
+    content: <TexSourcePane key={dockedKey} drafts={texDrafts.current} draftKey={dockedKey} api={api} projectId={project.id}
+      document={shownManuscript?.build.document ?? shownManuscript?.document}
+      buildKey={shownManuscript?.build.key}
+      version={`${shownManuscript?.build.tree}:${shownManuscript?.build.key}`}
+      peek={dockedPeek}
+      onPlace={showSourcePlace}
+      onExpandEditor={file => openRepositoryFile(file)}/>,
+    onResize: (width: number | undefined) => setTexPaneWidth(width),
+  } : undefined;
   // The tabs there are now, as the panels list them (panelTabs): New task,
   // each source while its editor is open, and this paper's tasks' chats.
   const activeProjectId = project?.id ?? null;
@@ -3575,6 +3754,27 @@ function App() {
     setManuscriptView(panel);
     if (!mobile) panels.reveal(tab);
     if (focus) requestAnimationFrame(() => panels.documents().map(doc => doc.querySelector<HTMLElement>(`[data-tab="${tab}"] [role=tab]`)).find(Boolean)?.focus());
+  }
+  // The toolbar's source button expands or collapses the docked source pane
+  // on desktop, and the source view on phones and in a task.
+  function toggleManuscriptSource() {
+    if (!project) return;
+    if (!task && manuscriptOpen && !mobile) {
+      setTexPaneOpen(open => !open);
+      return;
+    }
+    if (manuscriptSource.tab) {
+      const visible = mobile ? manuscriptView === 'source' : !panels.hidden && inFront(SOURCE);
+      if (visible) {
+        manuscriptSource.close();
+        if (mobile) setManuscriptView('pdf');
+      } else showManuscriptPanel('source', true);
+      return;
+    }
+    const file = shownManuscript?.build.document ?? shownManuscript?.document;
+    if (!file) return;
+    manuscriptSource.openFile(file);
+    showManuscriptPanel('source', true);
   }
   useEffect(() => { if (manuscriptView === 'source' && !manuscriptSource.editing) setManuscriptView(mobile ? 'pdf' : 'task'); }, [manuscriptSource.editing, manuscriptView]);
   // A file picked in the Manuscript row's file menu opens in the source tab.
@@ -3845,15 +4045,19 @@ function App() {
   }, []);
   const manuscriptBuild = manuscriptData.data?.build;
   const compileStatus = manuscriptBuild?.status === 'ready' && !manuscriptBuild.current ? 'idle' : manuscriptBuild?.status;
-  const manuscriptTools = project && !isMarkdownDoc && <>
-    <CompileButton key={project.id} label={t('Recompile PDF')} status={pendingManuscriptBuilds.has(project.id) ? 'building' : manuscriptData.error ? 'unknown' : compileStatus || 'unknown'} disabled={!manuscriptData.data && !manuscriptData.error} download={demoDownload} onCompile={() => loadManuscript(project.id, true)}/>
-  </>;
+  const manuscriptSourceOpen = !task && manuscriptOpen && !mobile
+    ? texPaneOpen
+    : Boolean(manuscriptSource.tab) && (mobile ? manuscriptView === 'source' : !panels.hidden && inFront(SOURCE));
+  const sourceToggle = project && !isMarkdownDoc && <button type="button" className={'icon-button source-panel-toggle' + (manuscriptSourceOpen ? ' active' : '')} aria-label={manuscriptSourceOpen ? t('Hide source') : t('Show source')} title={manuscriptSourceOpen ? t('Hide source') : t('Show source')} aria-pressed={manuscriptSourceOpen} onClick={toggleManuscriptSource}>
+    <span className="mirror-x"><Icon name={manuscriptSourceOpen ? 'panelCollapse' : 'panelExpand'} size={16}/></span>
+  </button>;
+  const manuscriptTools = project && !isMarkdownDoc && <CompileButton key={project.id} label={t('Recompile PDF')} status={pendingManuscriptBuilds.has(project.id) ? 'building' : manuscriptData.error ? 'unknown' : compileStatus || 'unknown'} disabled={!manuscriptData.data && !manuscriptData.error} download={demoDownload} onCompile={() => loadManuscript(project.id, true)}/>;
   const manuscriptNavigation = manuscriptOpen && project && <>
     <div className="view-selector manuscript-view-selector" role="group" aria-label={t('Manuscript view')}>
           <button aria-label={isMarkdownDoc ? t('Document') : 'PDF'} data-notes-home="pdf" aria-pressed={manuscriptView === 'pdf'} onClick={() => setManuscriptView('pdf')}><Icon name={isMarkdownDoc ? 'paper' : 'pdf'} size={16}/><span>{isMarkdownDoc ? t('Document') : 'PDF'}</span></button>
           <button aria-label={t('New task')} data-task-home aria-pressed={manuscriptView === 'task'} onClick={() => { showManuscriptPanel('task'); setRegion(false); }}><Icon name="compose" size={16}/><span>{t('New task')}</span>{noteSelection.selected.length > 0 && <b className="view-count" aria-hidden="true">{noteSelection.selected.length}</b>}</button>
         </div>
-    {manuscriptView === 'pdf' && <div className="workspace-nav-end">{manuscriptTools}{manuscriptShare}</div>}
+    {manuscriptView === 'pdf' && <div className="workspace-nav-end" ref={setMobileActions}>{sourceToggle}{manuscriptTools}{manuscriptShare}</div>}
   </>;
   const newTaskPanel = (attachments: React.ReactNode) => <section className={'new-task-panel' + (noteSelection.selected.length ? ' has-notes' : '')} aria-label={t('New task')}>
     <div className="new-task-start">
@@ -4812,14 +5016,17 @@ function App() {
         onCancel={onboardingState === 'manual' ? () => setOnboardingState('idle') : undefined}
       />
       : task?.mode === 'citations' ? <CitationCheckView key={task.id} task={task} load={api} agents={readOnlyAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))} reconnect={async () => { await api('/reconnect', {}); await refresh(true); }} lead={!mobile ? sidebarToggle : null} onOpen={evidenceActions.open!} onCite={citeSuggestion} withdraw={withdrawEvidence}/>
-      : panelsShown && project ? <PanelGroups panels={panels} tabs={panelTabs} enabled={!narrow} title="Papilot" label={t('Side panels')} lead={task ? <>{sidebarToggle}{manuscriptShortcut}{taskStateActions}</> : sidebarToggle}
+      : panelsShown && project ? <PanelGroups panels={panels} tabs={panelTabs} enabled={!narrow} title="Papilot" label={t('Side panels')} sourcePane={sourcePane} lead={task ? <>{sidebarToggle}{manuscriptShortcut}{taskStateActions}</> : sidebarToggle}
           middle={task ? <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
           {!mobile && !chatOnly && task.status === 'deleting' && <div className="review-placeholder-toolbar">{sidebarToggle}{manuscriptShortcut}<div className="panel-tools">{taskStateActions}{panelControls}</div></div>}
           {(task.review?.state === 'build_failed' || task.status === 'failed' && task.review?.job?.status === 'failed') && <div className="review-build-error" role="status"><Icon name="alert" size={15}/><span>{t('Could not generate the PDF comparison.')}</span><button className="button secondary compact" disabled={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}>{t('Retry build')}</button></div>}
           {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} markdown={isMarkdownDoc} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && inFront(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => { noteResultsCache.invalidateNoteResults(task.id); void refresh(true); }} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
-        </section> : <ManuscriptView visibleChecks={state?.tasks.filter(item => item.projectId === project.id && item.citationCheck?.show).map(item => item.id).sort().join(',') ?? ''}
+        </section> : <ManuscriptView mobileActions={mobileActions} sourceToggle={!mobile ? sourceToggle : null} visibleChecks={state?.tasks.filter(item => item.projectId === project.id && item.citationCheck?.show).map(item => item.id).sort().join(',') ?? ''}
           initialTarget={citationTarget?.target} data={waitingForCitation ? null : shownManuscript}
-          evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} importNotes={manuscriptImportNotes} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} docView={manuscriptDoc} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}/>}
+          evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} importNotes={manuscriptImportNotes} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} docView={manuscriptDoc} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}
+          onInspectSource={inspectSource}
+          onOpenSourcePane={openSourcePane}
+          onSourcePeek={peek => { if (peek) openSourcePane(); texPeekRequest.current++; setTexPeekOverride(peek && { ...peek, scope: sourceScope, preview: true }); }}/>}
           show={mobile ? task ? (taskTab === 'source' ? TASK_SOURCE : taskChat) : manuscriptView === 'source' ? SOURCE : NEW_TASK : undefined}
           className={(task ? 'task-view' : 'manuscript') + (mobile ? (task ? taskTab !== 'review' : manuscriptView !== 'pdf') ? ' show-panel' : ' show-middle' : '')}
           onResize={() => manuscriptPdf.current?.fitWidth()}/>
@@ -4870,7 +5077,7 @@ function App() {
       switchGitSource: async source => { try { await api('/runtime/git/source', { source }); await refresh(true); } finally { requirements.recheck(); } },
       removeManagedGit: async () => { try { await api('/runtime/git/remove', {}); await refresh(true); } finally { requirements.recheck(); } },
       gitInstallStatus: loadGitInstallStatus,
-    }} modelDefaults={{ agents: taskAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] })), ...(!isPlayground ? { quick: quickModelApi } : {}) }} updates={!isPlayground && !state?.host ? api : undefined} overleaf={!isPlayground ? { api, state: state?.overleaf } : undefined} zotero={!isPlayground ? zoteroApi : undefined} themesApi={!isPlayground ? api : undefined} initialPage={settings} initialPageSeq={settingsNavSeq} theme={theme.theme} onTheme={theme.setTheme} resolved={theme.resolved} appearance={theme.appearance} onAppearance={theme.setAppearance} onClose={() => setSettings(false)} diagnostics={!isPlayground ? { online, runtimes, allowedAgents: state?.allowedAgents, project, check: checkDiagnostics, latex: detectLatexInstallation, ...(state?.host ? {} : { compiler: chooseCompiler }), reconnect: async () => { await api('/reconnect', {}); await refresh(true); }, refreshAgent: async id => { await api('/runtime/' + id + '/refresh', {}); await refresh(true); }, writer: (route: string, body?: unknown) => api('/writer' + route, body), agentSettings: async change => { await api('/agent-settings', change); await refresh(true); } } : undefined} skills={!isPlayground ? { project, api, onChanged: () => setSkillsRevision(value => value + 1) } : undefined}/>}
+    }} modelDefaults={{ agents: taskAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] })), ...(!isPlayground ? { quick: quickModelApi } : {}) }} updates={!isPlayground && !state?.host ? api : undefined} overleaf={!isPlayground ? { api, state: state?.overleaf } : undefined} zotero={!isPlayground ? zoteroApi : undefined} cache={!isPlayground && !state?.host ? { api, project } : undefined} themesApi={!isPlayground ? api : undefined} initialPage={settings} initialPageSeq={settingsNavSeq} theme={theme.theme} onTheme={theme.setTheme} resolved={theme.resolved} appearance={theme.appearance} onAppearance={theme.setAppearance} onClose={() => setSettings(false)} diagnostics={!isPlayground ? { online, runtimes, allowedAgents: state?.allowedAgents, project, check: checkDiagnostics, latex: detectLatexInstallation, ...(state?.host ? {} : { compiler: chooseCompiler }), reconnect: async () => { await api('/reconnect', {}); await refresh(true); }, refreshAgent: async id => { await api('/runtime/' + id + '/refresh', {}); await refresh(true); }, writer: (route: string, body?: unknown) => api('/writer' + route, body), agentSettings: async change => { await api('/agent-settings', change); await refresh(true); } } : undefined} skills={!isPlayground ? { project, api, onChanged: () => setSkillsRevision(value => value + 1) } : undefined}/>}
     {deleteTarget && <DeleteTaskDialog task={state?.tasks.find(t => t.id === deleteTarget.id) || deleteTarget} submit={() => api('/tasks/' + deleteTarget.id + '/delete', { confirm: true })} onClose={() => setDeleteTarget(null)} onDeleted={() => taskDeleted(deleteTarget.id)} refresh={() => void refresh(true)}/>}
     {bulkTarget && <BulkTaskDialog target={bulkTarget}
       submit={target => api('/tasks/' + target.id + '/' + bulkTarget.action, bulkTarget.action === 'archive' ? { archived: true } : { confirm: true })}

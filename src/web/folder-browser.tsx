@@ -8,39 +8,27 @@ import './folder-browser.css';
 type Api = <T = any>(route: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 type FolderTarget = { path: string; navigate: boolean };
 
-// The desktop app and a browser on the computer running Papilot use the system
-// folder picker. `pick` resolves null when cancelled, or undefined on another
-// device, such as a phone connected through Tailscale, where the page browses instead.
-export function useFolderPicker(api: Api) {
-  const [waiting, setWaiting] = useState(false), request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
-  async function pick(title: string, start: string): Promise<string | null | undefined> {
-    if (nativeFolders) return chooseDirectory();
-    const controller = new AbortController(); request.current = controller; setWaiting(true);
-    try {
-      const value = await api<{ path: string | null } | { unavailable: true }>('/folders/choose', { title, path: start }, controller.signal);
-      return 'unavailable' in value ? undefined : value.path;
-    } catch (failure) { if (controller.signal.aborted) return null; throw failure; }
-    finally { if (request.current === controller) { request.current = null; setWaiting(false); } }
-  }
-  return { waiting, pick, cancel: () => request.current?.abort() };
-}
-
-// A folder path that can be typed, or chosen with Browse… Choosing a folder calls
-// `onPicked`; typing only changes the value, so the form decides when to use it.
+// A folder path that can be typed, or browsed in the page. The desktop app uses
+// Electron's native directory dialog; a browser always opens the in-page folder
+// browser so the picker cannot appear behind the browser window or on another
+// machine. Choosing a folder calls `onPicked`; typing only changes the value, so
+// the form decides when to use it.
 export function FolderField({ id, name = 'path', api, label, value, onChange, title, action, onPicked, onError, disabled, placeholder, describedBy, children }: {
   id: string; name?: string; api: Api; label: string; value: string; onChange: (path: string) => void; title: string; action: string;
   onPicked: (path: string) => void; onError: (message: string) => void; disabled: boolean; placeholder?: string; describedBy?: string; children?: ReactNode;
 }) {
-  const picker = useFolderPicker(api), [target, setTarget] = useState<FolderTarget | null>(null);
+  const [target, setTarget] = useState<FolderTarget | null>(null);
   async function browse() {
-    if (picker.waiting) return;
+    if (disabled) return;
     if (target) { setTarget(null); return; }
-    let path: string | null | undefined = null;
-    try { path = await picker.pick(title, value); }
-    catch (failure) { onError(failure instanceof Error ? failure.message : String(failure)); return; }
-    if (path === undefined) setTarget({ path: value, navigate: true });
-    else if (path) onPicked(path);
+    if (nativeFolders) {
+      try {
+        const path = await chooseDirectory();
+        if (path) onPicked(path);
+      } catch (failure) { onError(failure instanceof Error ? failure.message : String(failure)); }
+      return;
+    }
+    setTarget({ path: value, navigate: true });
   }
   return <>
     <label htmlFor={id}>{label}</label>
@@ -53,10 +41,10 @@ export function FolderField({ id, name = 'path', api, label, value, onChange, ti
         <input id={id} name={name} value={value} required disabled={disabled} maxLength={4000} placeholder={placeholder} aria-describedby={describedBy} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
           onChange={event => {
             const path = event.target.value;
-            picker.cancel(); onChange(path);
+            onChange(path);
             if (target) setTarget({ path, navigate: false });
           }}/>
-        <button type="button" className="folder-field-browse" disabled={disabled} aria-label={t('Browse…')} title={t('Browse…')} aria-busy={picker.waiting || undefined} aria-expanded={Boolean(target)} aria-controls={id + '-browser'} onClick={() => void browse()}><Icon name="folder" size={16}/></button>
+        <button type="button" className="folder-field-browse" disabled={disabled} aria-label={t('Browse…')} title={t('Browse…')} aria-expanded={Boolean(target)} aria-controls={id + '-browser'} onClick={() => void browse()}><Icon name="folder" size={16}/></button>
       </div>
       {children}
     </div>

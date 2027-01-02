@@ -147,9 +147,16 @@ export const PdfAnchors = forwardRef<PdfAnchorsHandle, {
   }, [place, id]);
   useEffect(() => {
     if (!open) return;
+    // Focusing a narrow rail can queue a scroll before the menu opens.
+    // Only dismiss for a change to an ancestor's scroll position since then.
+    const offsets = new Map<Element, [number, number]>();
+    for (let parent = trigger.current?.parentElement; parent; parent = parent.parentElement)
+      offsets.set(parent, [parent.scrollLeft, parent.scrollTop]);
     const scroll = (event: Event) => {
-      if (!(event.target instanceof Element) || panel.current?.contains(event.target)) return;
-      if (event.target.contains(trigger.current)) close();
+      const target = event.target;
+      if (!(target instanceof Element) || panel.current?.contains(target) || !target.contains(trigger.current)) return;
+      const initial = offsets.get(target);
+      if (!initial || target.scrollLeft !== initial[0] || target.scrollTop !== initial[1]) close();
     };
     const outside = (event: PointerEvent) => { if (!native && event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) close(); };
     window.addEventListener('resize', position);

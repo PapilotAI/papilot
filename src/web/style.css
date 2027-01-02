@@ -403,7 +403,7 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 /* Committing is what the Uncommitted view is for: a primary action, set apart from the page tools. */
 .review-tools .commit-all{margin-inline:4px;padding:0 10px;gap:6px}
 /* The PDF / Changes switch leads both the PDF toolbar and the changes bar. */
-.pdf-modes{display:inline-grid;grid-template-columns:repeat(2,1fr);gap:2px;padding:2px;border:0;border-radius:var(--r-md);background:var(--bg-muted);flex-shrink:0}
+.pdf-modes{display:inline-flex;align-items:center;gap:2px;padding:2px;border:0;border-radius:var(--r-md);background:var(--bg-muted);flex-shrink:0}
 .pdf-modes>button{display:flex;align-items:center;justify-content:center;gap:5px;height:var(--control-height-sm);padding:0 9px;border-radius:var(--r);font-size:var(--text-sm);font-weight:500;color:var(--text-2);white-space:nowrap;transition:background-color .15s,color .15s,box-shadow .15s}
 .pdf-modes>button:hover{color:var(--text);background:transparent}
 .pdf-modes>button[aria-pressed=true]{background:var(--thumb);color:var(--text);box-shadow:var(--segmented-shadow)}
@@ -1299,7 +1299,7 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .pdf-compilation-problems>pre{max-height:min(160px,25vh);overflow:auto;margin:0;padding:0 14px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 var(--mono);color:var(--text)}
 .pdf-compilation-problems>pre:focus-visible{outline-offset:-3px}
 .pdf-toolbar{display:flex;align-items:center;gap:4px;height:var(--toolbar-height);padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg);flex-shrink:0}
-.pdf-toolbar:not(.review-host-bar):has(.pdf-contents-trigger){height:auto;min-height:var(--toolbar-height);flex-wrap:wrap;padding-block:4px}
+.pdf-toolbar:not(.review-host-bar):has(.pdf-contents-trigger),.pdf-toolbar:has(.source-panel-toggle){height:auto;min-height:var(--toolbar-height);flex-wrap:wrap;padding-block:4px}
 .pdf-toolbar-spacer{flex:1;min-width:0}
 .pdf-pager,.pdf-zoom{display:flex;align-items:center;gap:2px;flex-shrink:0}
 .pdf-history{display:flex;align-items:center;gap:1px;flex-shrink:0}
@@ -1322,10 +1322,27 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .pdf-toolbar .icon-button.active,.pdf-find .icon-button.active{background:var(--bg-active);color:var(--text)}
 @container (max-width:1120px){.review-host-bar.pdf-toolbar .pdf-zoom>.icon-button{display:none}}
 @container (max-width:760px){
-  html:not([data-desktop]) .pdf-toolbar .pdf-zoom,.pdf-toolbar .pdf-zoom>.icon-button,.review-host-bar.pdf-toolbar .pdf-pager>.icon-button{display:none}
+  html:not([data-desktop]) .pdf-toolbar .pdf-zoom,.pdf-toolbar .pdf-zoom>.icon-button{display:none}
 }
-@container (max-width:620px){.pdf-pager>.icon-button{display:none}}
+@container (max-width:620px){.pdf-pager>.icon-button{width:24px;height:24px}}
 @container (max-width:400px){.pdf-toolbar .pdf-modes>button{padding:0 6px}.pdf-pages{min-width:24px;padding-left:2px}}
+/* Make room for PDF history without shrinking the icon hit targets. */
+@media (min-width:681px){
+  @container (max-width:900px){
+    .pdf-toolbar:not(.review-host-bar):has(.source-panel-toggle){gap:1px;padding-inline:4px}
+    .pdf-toolbar .pdf-pages{min-width:24px;padding-left:2px}
+  }
+  @container (max-width:830px){
+    .pdf-toolbar:has(.pdf-history) .pdf-modes>button{width:32px;padding:0}
+    .pdf-toolbar:has(.pdf-history) .pdf-modes>button>span{display:none}
+  }
+  @container (max-width:510px){
+    .pdf-toolbar:not(.review-host-bar):has(.source-panel-toggle){gap:0;padding-inline:0}
+    .pdf-toolbar .pdf-modes,.pdf-toolbar .pdf-pager{padding:0;gap:0}
+    .pdf-toolbar .pdf-pager input{width:26px;padding-inline:1px}
+    .pdf-toolbar .pdf-pages{min-width:16px;padding-left:2px}
+  }
+}
 .pdf-find{display:flex;align-items:center;gap:6px;height:40px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);background:var(--bg);flex-shrink:0}
 .pdf-find>svg{color:var(--text-3)}
 .pdf-find input{flex:1;min-width:0;height:28px;padding:0 8px;border:1px solid transparent;border-radius:var(--r);background:var(--bg-muted);font-size:12px;outline:none}
@@ -1843,6 +1860,10 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-toolbar .pdf-pager input{width:26px}
   .pdf-toolbar .pdf-pages{min-width:16px;font-size:12px}
 }
+@media (max-width:430px){
+  .pdf-toolbar:not(.review-host-bar):has(.pdf-contents-trigger){gap:0;padding-inline:2px}
+  .pdf-toolbar .pdf-modes,.pdf-toolbar .pdf-pager{padding-inline:0;gap:0}
+}
 
 @keyframes pulse{50%{opacity:.35}}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -1989,3 +2010,63 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 
 .restart-link { color: var(--text-3); font-size: 12px; }
 .restart-link button { color: var(--accent); text-decoration: underline; text-align: left; }
+
+/* Keep the document order independent of whether PDF.js groups facing pages. */
+.pdf-modes.page-layout>button{width:28px;padding:0}
+.pdf-modes.page-layout>button:disabled:not([aria-pressed=true]){opacity:.4}
+.pdf-modes.page-layout>button[aria-pressed=true]:disabled{opacity:1}
+@container (max-width:960px){
+  :is(.pdf-toolbar,.ve-toolbar-top):has(.page-layout) .pdf-modes:not(.page-layout)>button{width:30px;padding:0}
+  :is(.pdf-toolbar,.ve-toolbar-top):has(.page-layout) .pdf-modes>button>span{display:none}
+}
+/* The reader shares its pane with source and task panels. Use the pane
+   width to decide when layout and drag editing move to a single menu. */
+.pdf-toolbar>.menu-anchor:has(.pdf-layout-trigger){display:none}
+@container (max-width:840px){
+  .pdf-toolbar>.menu-anchor:has(.pdf-layout-trigger){display:inline-flex}
+  .pdf-toolbar:has(.pdf-layout-trigger)>:is(.page-layout,.pdf-object-toggle,.pdf-suggestion-trigger){display:none}
+  .pdf-toolbar .pdf-layout-trigger{padding-inline:0;gap:0}
+}
+@container (max-width:640px){
+  .pdf-toolbar:has(.pdf-layout-trigger)>.pdf-modes>button[aria-pressed=true]{display:none}
+}
+@media (min-width:681px){
+  @container (max-width:460px){
+    .pdf-toolbar:has(.pdf-layout-trigger)>.pdf-modes:not(.page-layout)>button,
+    .pdf-toolbar:has(.pdf-layout-trigger) :is(.icon-button,.pdf-contents-trigger){width:24px;min-inline-size:24px;padding-inline:0}
+    .pdf-toolbar:has(.pdf-layout-trigger) .pdf-history{gap:0}
+    .pdf-toolbar:has(.pdf-layout-trigger) .pdf-history .icon-button{min-inline-size:24px}
+    .pdf-toolbar .pdf-layout-trigger>svg:last-child{width:8px}
+  }
+}
+@media(max-width:480px){
+  .pdf-toolbar:has(.pdf-layout-trigger){gap:0;padding-inline:2px}
+  .pdf-toolbar:has(.pdf-layout-trigger) .pdf-pager{gap:0}
+  .pdf-toolbar:has(.pdf-layout-trigger) .pdf-pages{min-width:16px}
+}
+@media(max-width:359px){
+  .pdf-toolbar:has(.pdf-layout-trigger)>.pdf-modes:not(.page-layout)>button{width:28px}
+}
+/* Keep the input and the page count readable with both history arrows. */
+@container (max-width:405px){
+  .pdf-toolbar:has(.pdf-layout-trigger):has(.pdf-history) .pdf-pager{
+    display:grid;grid-template-rows:24px 14px;grid-template-columns:auto 1fr auto;height:auto;gap:0;padding:0;text-align:center
+  }
+  .pdf-toolbar:has(.pdf-layout-trigger):has(.pdf-history) .pdf-pager>button{grid-row:1 / 3}
+  .pdf-toolbar:has(.pdf-layout-trigger):has(.pdf-history) .pdf-pager>button:last-child{grid-column:3}
+  .pdf-toolbar:has(.pdf-layout-trigger):has(.pdf-history) .pdf-pager input{width:24px;height:24px;padding:0}
+  .pdf-toolbar:has(.pdf-layout-trigger):has(.pdf-history) .pdf-pages{font-size:10px;padding:0;white-space:nowrap}
+}
+.pdf-container .pdfViewer.removePageBorders .spread{display:flex;width:max-content;min-width:100%;margin:0;justify-content:center;align-items:flex-start}
+.pdf-container .pdfViewer.removePageBorders .spread .page{margin-inline:0;flex:none}
+.pdf-container .pdfViewer.removePageBorders .spread .page+.page,.ve-canvas[data-paired] .ve-pdf-page:nth-of-type(even){box-shadow:0 0 0 1px var(--line-strong)}
+.pdf-container[data-paged],.ve-canvas[data-paged]{scroll-snap-type:y mandatory;scroll-padding-top:20px}
+.pdf-container[data-paged]{container-type:size}
+.pdf-container[data-paged] .pdfViewer{display:grid;grid-auto-rows:minmax(100cqh,auto);align-items:start;grid-template-columns:minmax(100%,max-content)}
+.pdf-container[data-paged] .pdfViewer>:is(.page,.spread){scroll-snap-align:start none;scroll-snap-stop:always}
+.ve-canvas[data-paged] .ve-pdf-page{scroll-snap-stop:always}
+@media(max-width:680px){
+  .pdf-container[data-paged],.ve-canvas[data-paged]{scroll-padding-top:10px}
+  .pdf-modes.page-layout>button{width:26px}
+  .pdf-toolbar:has(.page-layout),.ve-toolbar-top:has(.page-layout){flex-wrap:wrap;height:auto;min-height:42px}
+}

@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Edit LaTeX text, tables and figures on the page. Jump between source and preview, check a draft build before saving and recover unsaved edits after reopening the paper. With latexmk on TeX Live, draft previews and saved builds use the same local files ignored by Git.
 - Dictate task instructions, follow-ups and PDF notes with a workspace model, supported on-device speech recognition or a cloud provider. Compare models, test and rank microphones, and customize shortcuts directly in **Settings → Voice input**. Dictation removes filler words by default. Cleanup with draft context stays optional. Stop to review the draft, or send while recording. See [Voice input](docs/voice-input.md). ([#565](https://github.com/PapilotAI/papilot/issues/565))
 - Keep the works you read and cite in one **Library** for all your documents. Switch between **Papers** and **Library** at the top of the sidebar. ([Guide](docs/guide/library.md))
   - The library works like Zotero: collections and tags on the left, a sortable list of works with an icon for each type, and the details on the right, where you click a value to change it. Drag works into collections, give tags a color and a number key, and right-click for everything else.

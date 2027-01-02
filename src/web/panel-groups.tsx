@@ -233,7 +233,7 @@ const inside = (point: { x: number; y: number }, rect: Rect) => point.x >= rect.
 const clamp = (value: number, min: number, max: number) => Math.round(Math.max(min, Math.min(value, Math.max(min, max))));
 const tabDomId = (base: string, tab: string) => `${base}-${tab.replace(/[^\w-]/g, '_')}`;
 
-export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label, show, className, onResize }: {
+export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label, show, className, onResize, sourcePane }: {
   panels: Panels;
   /** The tabs there are now, in no particular order; the layout orders them. */
   tabs: PanelTab[];
@@ -241,6 +241,8 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   enabled: boolean;
   /** The PDF or the review, which the panels dock around. */
   middle: ReactNode;
+  /** A collapsible LaTeX source column docked to the left of the page. */
+  sourcePane?: { open: boolean; width?: number; title?: string; content: ReactNode; onResize?: (width: number | undefined) => void };
   /** The page's leading controls, such as Show task list, which a group
    *  filling the window carries since it covers the page's own. */
   lead?: ReactNode;
@@ -353,6 +355,15 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // In one panel, below the page, it takes the bottom's height too.
   const bottomDefault = enabled ? Math.min(size.height * 0.4, 300) : size.height * 0.45;
   const bottomHeight = (enabled ? bottom.length : tabs.length) && !hidden ? clamp(layout.sizes.bottom || bottomDefault, MIN_HEIGHT, size.height - MAIN_HEIGHT) : 0;
+  const sourceMax = Math.max(260, size.width - MAIN_WIDTH - leftWidth - rightWidth - 8);
+  const sourceDefault = Math.min(360, Math.max(300, Math.round(size.width * 0.25)));
+  const covered = enabled && Boolean(filled && shown.some(entry => entry.group.id === filled && !popouts[filled]));
+  // The docked LaTeX column is independent of the side panels: hiding or
+  // collapsing the AI/chat panels never hides or collapses it.
+  const sourceAvailable = enabled && Boolean(sourcePane) && !covered;
+  const sourceOpen = sourceAvailable && Boolean(sourcePane?.open);
+  const sourceWidth = sourceOpen ? clamp(sourcePane?.width || sourceDefault, 260, sourceMax) : 0;
+  const sourceColumnWidth = sourceOpen ? sourceWidth : 0;
   // The same sizes in CSS, fitted to the area as it is now, so a window that
   // narrows needs no measurement first; the page keeps at least its minimum.
   const tracks = {
@@ -365,7 +376,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // window resizing leaves a zoom the author chose (the PDF refits its own
   // fit presets).
   // Moving to and from one panel, as a window narrows, keeps a chosen zoom too.
-  const arrangement = JSON.stringify([leftWidth > 0, rightWidth > 0, bottomHeight > 0, layout.sizes, hidden, Boolean(filled)]);
+  const arrangement = JSON.stringify([leftWidth > 0, rightWidth > 0, bottomHeight > 0, layout.sizes, hidden, Boolean(filled), sourceColumnWidth]);
   const resized = useRef(onResize); resized.current = onResize;
   const arranged = useRef(arrangement);
   useEffect(() => { if (enabled && arranged.current !== arrangement) { arranged.current = arrangement; resized.current?.(); } }, [arrangement, enabled]);
@@ -726,6 +737,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // Resizing: the edge between a side and the page, or any edge or corner of
   // a floating group.
   const resizing = useRef<{ x: number; y: number; start: number; float?: Rect; edge: Edge | Dock; group?: string } | null>(null);
+  const sourceDrag = useRef<{ x: number; width: number } | null>(null);
   const stopResize = () => { resizing.current = null; document.body.classList.remove('resizing', 'resizing-rows'); };
   const setSize_ = (dock: 'left' | 'right' | 'bottom', value: number | undefined) => update(current => ({ ...current, sizes: { ...current.sizes, [dock]: value } }));
   const setFloat = (groupId: string, rect: Rect) => update(current => ({ ...current, groups: current.groups.map(group => group.id === groupId ? { ...group, float: rect } : group) }));
@@ -776,7 +788,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   };
   const sideResizer = (dock: 'left' | 'right' | 'bottom', value: number) => <div className="panel-resizer" data-side={dock} role="separator" tabIndex={0} aria-orientation={dock === 'bottom' ? 'horizontal' : 'vertical'} aria-label={t('Resize side panels')}
     aria-valuenow={value} aria-valuemin={dock === 'bottom' ? MIN_HEIGHT : MIN_WIDTH} aria-valuemax={sideMax(dock)} onKeyDown={resizeKey(dock)} {...resizerProps(dock)}
-    style={dock === 'left' ? { left: 'calc(var(--left-width) - 4px)', bottom: 'var(--bottom-height, 0px)' } : dock === 'right' ? { right: 'calc(var(--right-width) - 4px)', bottom: 'var(--bottom-height, 0px)' } : { bottom: 'calc(var(--bottom-height) - 4px)' }}/>;
+    style={dock === 'left' ? { left: 'calc(var(--left-width) - 4px)', bottom: 'var(--bottom-height, 0px)' } : dock === 'right' ? { right: 'calc(var(--right-width) - 4px)', bottom: 'var(--bottom-height, 0px)' } : { left: sourceColumnWidth ? `calc(${leftWidth ? 'var(--left-width)' : '0px'} + ${sourceColumnWidth}px)` : leftWidth ? 'var(--left-width)' : '0px', right: 0, bottom: 'calc(var(--bottom-height) - 4px)' }}/>;
 
   // A group: its tabs, its position button and its body, where the panes go.
   const names: Record<Dock | 'fill' | 'window', string> = { right: t('Dock on the right'), left: t('Dock on the left'), bottom: t('Dock at the bottom'), float: t('Float over the page'), fill: t('Fill the window'), window: t('Open in a new window') };
@@ -821,6 +833,8 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       return <span key={id} className="panel-tab" data-tab={id} data-selected={on || undefined} data-pinned={tab.pinned || undefined} data-preview={preview || undefined} data-dragging={drag?.subject.tab === id || undefined}>
         <button type="button" role="tab" {...tab.attributes} id={tabDomId(uid + '-tab', id)} aria-selected={on} aria-description={preview ? previewHint : undefined} tabIndex={on ? 0 : -1} title={tabTitle}
           onPointerDown={options.movable ? event => startMove(event, { tab: id, group: group.id }) : undefined}
+          // Windows auto-scroll can consume the middle click before auxclick.
+          onMouseDown={tab.onClose ? event => { if (event.button === 1) event.preventDefault(); } : undefined}
           onClickCapture={event => { if (moved.current && event.detail > 0) { moved.current = false; event.preventDefault(); event.stopPropagation(); } }}
           onClick={() => selectTab(group.id, id)}
           onDoubleClick={preview ? () => panels.keep(id) : undefined}
@@ -914,21 +928,51 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // One panel with every tab, where the page puts it.
   const all = shown.flatMap(entry => entry.own);
   const one = { group: { id: 'single', dock: 'right' as Dock, tabs: all, selected: single || NEW_TASK }, own: all, selected: single || NEW_TASK };
-  const template = enabled ? { ...tracks, gridTemplateColumns: `${leftWidth ? 'var(--left-width) ' : ''}minmax(0,1fr)${rightWidth ? ' var(--right-width)' : ''}`, gridTemplateRows: `minmax(0,1fr)${bottomHeight ? ' var(--bottom-height)' : ''}` } as CSSProperties : tracks;
-  const covered = enabled && Boolean(filled && shown.some(entry => entry.group.id === filled && !popouts[filled]));
+  const sourceCol = 1 + (leftWidth ? 1 : 0);
+  const middleCol = sourceCol + (sourceColumnWidth ? 1 : 0);
+  const rightCol = middleCol + 1;
+  // Docked sides | source column | page | side panels: the source sits on the
+  // left of the rendered page, between the task list and the page.
+  const template = enabled ? { ...tracks, gridTemplateColumns: `${leftWidth ? 'var(--left-width) ' : ''}${sourceColumnWidth ? `${sourceColumnWidth}px ` : ''}minmax(0,1fr)${rightWidth ? ' var(--right-width)' : ''}`, gridTemplateRows: `minmax(0,1fr)${bottomHeight ? ' var(--bottom-height)' : ''}` } as CSSProperties : tracks;
   // Every part keeps its key, so the page and the tabs stay mounted when a
   // window narrows to one panel and widens again.
-  return <div ref={area} className={'panel-layout ' + (enabled ? '' : 'is-single ') + (className || '')} style={template} data-hidden={hidden || undefined} data-filled={covered || undefined} data-left={(enabled && leftWidth > 0) || undefined} data-right={(enabled && rightWidth > 0) || undefined}>
+  return <div ref={area} className={'panel-layout ' + (enabled ? '' : 'is-single ') + (className || '')} style={template} data-hidden={hidden || undefined} data-filled={covered || undefined} data-left={(enabled && leftWidth > 0) || undefined} data-right={(enabled && rightWidth > 0) || undefined} data-source={sourceColumnWidth > 0 || undefined}>
     {enabled && left.length > 0 && <div key="left" className="panel-column" data-side="left" hidden={hidden} inert={covered && !left.some(entry => entry.group.id === filled)}>{left.map(entry => groupView(entry, { movable: true, menu: true }))}</div>}
-    <div key="middle" ref={middleBox} className="panel-middle" style={enabled ? { gridColumn: leftWidth ? 2 : 1 } : undefined} inert={covered}>{middle}</div>
-    {enabled && right.length > 0 && <div key="right" className="panel-column" data-side="right" hidden={hidden} style={{ gridColumn: leftWidth ? 3 : 2 }} inert={covered && !right.some(entry => entry.group.id === filled)}>{right.map(entry => groupView(entry, { movable: true, menu: true }))}</div>}
-    {enabled && bottom.length > 0 && <div key="bottom" className="panel-column" data-side="bottom" hidden={hidden} inert={covered && !bottom.some(entry => entry.group.id === filled)}>{bottom.map(entry => groupView(entry, { movable: true, menu: true }))}</div>}
+    {sourceOpen && sourcePane && <section key="source" className="panel-source-column" style={{ gridColumn: sourceCol }} aria-label={sourcePane.title || t('LaTeX source')}>
+      <header className="panel-source-head">
+        <Icon name="toolSource" size={14}/>
+        <span title={sourcePane.title}>{sourcePane.title || t('LaTeX source')}</span>
+      </header>
+      <div className="panel-source-body">{sourcePane.content}</div>
+    </section>}
+    <div key="middle" ref={middleBox} className="panel-middle" style={enabled ? { gridColumn: middleCol } : undefined} inert={covered}>{middle}</div>
+    {enabled && right.length > 0 && <div key="right" className="panel-column" data-side="right" hidden={hidden} style={{ gridColumn: rightCol }} inert={covered && !right.some(entry => entry.group.id === filled)}>{right.map(entry => groupView(entry, { movable: true, menu: true }))}</div>}
+    {enabled && bottom.length > 0 && <div key="bottom" className="panel-column" data-side="bottom" hidden={hidden} style={{ gridColumn: `${middleCol} / -1` }} inert={covered && !bottom.some(entry => entry.group.id === filled)}>{bottom.map(entry => groupView(entry, { movable: true, menu: true }))}</div>}
     {!enabled && all.length > 0 && <section key="single" className="panel-group" data-group="single" data-chat={one.selected.startsWith('chat:') || undefined} hidden={hidden} aria-label={byId.get(one.selected)?.label || label}>
       {strip(one, { movable: false, menu: false })}
       <div className="panel-body" ref={element => { if (element) bodies.current.set('single', element); }}/>
     </section>}
     {enabled && !hidden && !covered && leftWidth > 0 && <Fragment key="resize-left">{sideResizer('left', leftWidth)}</Fragment>}
     {enabled && !hidden && !covered && rightWidth > 0 && <Fragment key="resize-right">{sideResizer('right', rightWidth)}</Fragment>}
+    {sourceOpen && sourcePane && <div key="resize-source" className="panel-resizer" data-side="source" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t('Resize source pane')} aria-valuenow={sourceWidth} aria-valuemin={260} aria-valuemax={sourceMax}
+      style={{ left: `calc(${leftWidth ? 'var(--left-width)' : '0px'} + ${sourceColumnWidth}px - 4px)`, right: 'auto', bottom: 'var(--bottom-height, 0px)' }}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        event.preventDefault(); event.stopPropagation();
+        event.currentTarget.focus();
+        sourceDrag.current = { x: event.clientX, width: sourceWidth };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        document.body.classList.add('resizing');
+      }}
+      onPointerMove={event => { if (sourceDrag.current) sourcePane.onResize?.(clamp(sourceDrag.current.width + (event.clientX - sourceDrag.current.x), 260, sourceMax)); }}
+      onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); sourceDrag.current = null; document.body.classList.remove('resizing'); }}
+      onPointerCancel={() => { sourceDrag.current = null; document.body.classList.remove('resizing'); }}
+      onDoubleClick={() => sourcePane.onResize?.(undefined)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowRight') { event.preventDefault(); sourcePane.onResize?.(clamp(sourceWidth + STEP, 260, sourceMax)); }
+        else if (event.key === 'ArrowLeft') { event.preventDefault(); sourcePane.onResize?.(clamp(sourceWidth - STEP, 260, sourceMax)); }
+        else if (event.key === 'Enter') { event.preventDefault(); sourcePane.onResize?.(undefined); }
+      }}/>}
     {!hidden && !covered && bottomHeight > 0 && <Fragment key="resize-bottom">{sideResizer('bottom', bottomHeight)}</Fragment>}
     {enabled && floating.map(entry => {
       const rect = fitFloat(drag && !drag.subject.tab && drag.subject.group === entry.group.id && drag.target?.kind === 'float' ? drag.target.rect : entry.group.float, view);

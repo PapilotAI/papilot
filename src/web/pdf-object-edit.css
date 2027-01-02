@@ -1,0 +1,38 @@
+/* Direct manipulation on the PDF page, like LaSuit's preview overlay.
+   Boxes sit inside the page's note layer; only the object regions take
+   pointer events so the rest of the page keeps its reading tools. */
+.pdf-object-layer{position:absolute;inset:0;pointer-events:none}
+.pdf-object-box{position:absolute;box-sizing:border-box;pointer-events:auto;z-index:2}
+.pdf-object-image{border:1px dashed transparent;border-radius:2px;touch-action:none;cursor:move;user-select:none}
+.pdf-object-image:hover{border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
+.pdf-object-image.selected{border:1.5px solid var(--accent);background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.pdf-object-tag{position:absolute;left:0;top:-1px;transform:translateY(-100%);max-width:100%;padding:1px 5px;border-radius:3px 3px 0 0;background:var(--accent);color:var(--accent-fg,#fff);font:500 10px/16px var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;opacity:0}
+.pdf-object-image:hover .pdf-object-tag,.pdf-object-image.selected .pdf-object-tag{opacity:1}
+.pdf-object-table{border:1px solid transparent;border-radius:2px;touch-action:none}
+.pdf-object-table:hover{border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.pdf-object-table.selected{border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+.pdf-object-cells{position:absolute;inset:0;overflow:hidden}
+.pdf-object-cell{position:absolute;box-sizing:border-box;pointer-events:auto;cursor:cell;touch-action:none}
+.pdf-object-cell:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.pdf-object-cell.selected{box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.pdf-object-cell.anchor{box-shadow:inset 0 0 0 2px var(--accent);background:color-mix(in srgb,var(--accent) 20%,transparent)}
+.pdf-object-handle{position:absolute;z-index:4;width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border:1px solid var(--accent);border-radius:2px;background:var(--raised);touch-action:none;box-sizing:border-box}
+.pdf-object-handle[data-handle=nw]{left:0;top:0;cursor:nwse-resize}
+.pdf-object-handle[data-handle=n]{left:50%;top:0;cursor:ns-resize}
+.pdf-object-handle[data-handle=ne]{left:100%;top:0;cursor:nesw-resize}
+.pdf-object-handle[data-handle=e]{left:100%;top:50%;cursor:ew-resize}
+.pdf-object-handle[data-handle=se]{left:100%;top:100%;cursor:nwse-resize}
+.pdf-object-handle[data-handle=s]{left:50%;top:100%;cursor:ns-resize}
+.pdf-object-handle[data-handle=sw]{left:0;top:100%;cursor:nesw-resize}
+.pdf-object-handle[data-handle=w]{left:0;top:50%;cursor:ew-resize}
+.pdf-object-table .pdf-object-handle{border-color:var(--amber,var(--accent))}
+.pdf-object-bar{position:absolute;z-index:8;display:flex;align-items:center;gap:2px;max-width:min(460px,calc(100% - 8px));padding:3px;border:1px solid var(--line-strong,var(--line));border-radius:8px;background:var(--raised);color:var(--text);box-shadow:var(--float,var(--shadow-sm));pointer-events:auto;overflow-x:auto}
+.pdf-object-bar button{flex:none;height:24px;padding:0 7px;border:0;border-radius:5px;background:transparent;color:var(--text-2);font:500 11px/1 var(--sans);white-space:nowrap;cursor:pointer}
+.pdf-object-bar button:hover{background:var(--bg-hover,var(--bg-muted));color:var(--text)}
+.pdf-object-bar button:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.pdf-object-cell-input{position:absolute;z-index:9;box-sizing:border-box;margin:0;padding:0 2px;border:0;border-radius:0;background:#fff;color:#111;font-family:"TeX Gyre Pagella X","Times New Roman",Georgia,serif;font-size:clamp(10px,1vw,15px);line-height:1.15;resize:none;overflow:auto;white-space:pre-wrap;box-shadow:inset 0 0 0 1.5px var(--accent)}
+.pdf-object-toggle.active{background:var(--accent-soft);color:var(--text);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.pdf-object-status{flex:none;display:block;padding:4px 10px;border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--text-3)}
+.pdf-object-status.error{color:var(--danger);white-space:normal}
+@media (pointer:coarse){.pdf-object-handle{width:20px;height:20px;margin:-10px 0 0 -10px}.pdf-object-handle::after{content:"";position:absolute;inset:5px;border-radius:1px;background:var(--accent)}}
+@media print{.pdf-object-layer{display:none}}

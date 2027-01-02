@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { opcodes } from '../engine/src/core/diff.ts';
+import { findCommand } from '../engine/src/core/platform.mjs';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 import { Store } from '../src/server/store.ts';
@@ -32,8 +33,7 @@ test('source anchors follow insertions, local edits and moved passages, and refu
   assert.equal(isSourceAnchor({ file: 'main.tex', revision: 'a'.repeat(64), lines: [0, 2] }), false);
 });
 
-let latex = false;
-try { execFileSync('which', ['latexmk'], { stdio: 'ignore' }); latex = true; } catch { /* Native compilation is optional outside the TeX CI job. */ }
+const latex = findCommand('latexmk') && findCommand('synctex');
 
 test('saved TeX anchors survive re-pagination, source edits, reopening and deletion without relying on the original build', { skip: !latex && 'needs latexmk and synctex', timeout: 180000 }, async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-source-anchors-')), root = path.join(temp, 'paper');

@@ -37,12 +37,14 @@ function PdfPreparing({ since }: { since: number }) {
   return <progress className="pdf-preparing" aria-label={label} title={`${label} ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`}/>;
 }
 
-export function PdfPageControls({ page, pages, zoom, preparing, onPage, onZoom, onZoomBy }: {
-  page: number; pages: number; zoom: { value: string; scale: number };
+export function PdfPageControls({ page, pages, paired = false, zoom, preparing, onPage, onZoom, onZoomBy }: {
+  page: number; pages: number; paired?: boolean; zoom: { value: string; scale: number };
   /** Since when the complete PDF has compiled while an earlier one shows. */
   preparing?: number;
   onPage: (page: number) => void; onZoom: (value: string) => void; onZoomBy: (factor: number) => void;
 }) {
+  const first = paired ? page - ((page - 1) % 2) : page;
+  const step = paired ? 2 : 1;
   const [input, setInput] = useState(String(page));
   useEffect(() => setInput(String(page)), [page]);
   const presets = [{ value: 'page-width', label: t('Fit width') }, { value: 'page-fit', label: t('Fit page') }, ...PDF_ZOOM_STEPS.map(scale => ({ value: String(scale), label: `${scale * 100}%` }))];
@@ -50,7 +52,7 @@ export function PdfPageControls({ page, pages, zoom, preparing, onPage, onZoom, 
   const options = presets.some(option => option.value === value) ? presets : [...presets, { value, label: `${Math.round(zoom.scale * 100)}%` }];
   return <>
     <div className="pdf-pager">
-      <button type="button" className="icon-button" aria-label={t('Previous page')} disabled={page <= 1 || !pages} onClick={() => onPage(page - 1)}><Icon name="chevronUp" size={16}/></button>
+      <button type="button" className="icon-button" aria-label={t('Previous page')} title={t('Previous page')} disabled={first <= 1 || !pages} onClick={() => onPage(first - step)}><Icon name="chevronUp" size={16}/></button>
       <input aria-label={t('Page number')} inputMode="numeric" value={input} onChange={e => setInput(e.target.value.replace(/\D/g, ''))} onFocus={e => e.currentTarget.select()} onBlur={() => setInput(String(page))} onKeyDown={e => {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -64,7 +66,7 @@ export function PdfPageControls({ page, pages, zoom, preparing, onPage, onZoom, 
       }}/>
       <span className="pdf-pages">/ {pages || '–'}</span>
       {preparing !== undefined && <PdfPreparing since={preparing}/>}
-      <button type="button" className="icon-button" aria-label={t('Next page')} disabled={page >= pages} onClick={() => onPage(page + 1)}><Icon name="chevronDown" size={16}/></button>
+      <button type="button" className="icon-button" aria-label={t('Next page')} title={t('Next page')} disabled={first + step > pages} onClick={() => onPage(first + step)}><Icon name="chevronDown" size={16}/></button>
     </div>
     <div className="pdf-zoom">
       <button type="button" className="icon-button" aria-label={t('Zoom out')} title={t('Zoom out')} onClick={() => onZoomBy(1 / 1.1)}><Icon name="minus" size={16}/></button>

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { findCommand } from '../engine/src/core/platform.mjs';
 import { EventEmitter } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Builder } from '../engine/src/core/build.ts';
@@ -15,10 +15,11 @@ process.env.PAPILOT_DATA = path.join(temp, 'data');
 delete process.env.PAPILOT_DESKTOP;
 // Exercise ordinary manuscript previews separately from the review's dated PDFs.
 delete process.env.SOURCE_DATE_EPOCH;
-const latexmk = execFileSync('which', ['latexmk'], { encoding: 'utf8' }).trim();
+const latexmk = findCommand('latexmk');
+assert.ok(latexmk, 'This check requires latexmk');
 const calls = path.join(temp, 'compiles.jsonl'), fail = path.join(temp, 'fail'), hold = path.join(temp, 'hold');
 const bin = path.join(temp, 'bin'); fs.mkdirSync(bin);
-fs.writeFileSync(path.join(bin, 'latexmk'), `#!${process.execPath}
+fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'latexmk.cjs' : 'latexmk'), `#!${process.execPath}
 const fs = require('node:fs');
 const build = process.argv.includes('-outdir=build');
 const parts = process.cwd().split(require('node:path').sep);
@@ -30,6 +31,9 @@ while (build && fs.existsSync(${JSON.stringify(hold)}) && Date.now() < deadline)
 const result = require('node:child_process').spawnSync(${JSON.stringify(latexmk)}, process.argv.slice(2), { stdio: 'inherit' });
 process.exit(result.status ?? 1);
 `, { mode: 0o755 });
+if (process.platform === 'win32') {
+  fs.writeFileSync(path.join(bin, 'latexmk.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0latexmk.cjs" %*\r\n`);
+}
 process.env.PATH = bin + path.delimiter + process.env.PATH;
 const [{ Fixture }, { createServer }, { Store }, { Workspace }, { Manuscripts }, { buildApp, gitQueue }, { Updates }, { AGENT_IDS }] = await Promise.all([
   import('../engine/tests/ts/helpers.ts'), import('../engine/src/server.ts'), import('../src/server/store.ts'),

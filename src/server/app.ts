@@ -48,7 +48,8 @@ import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFin
 import { PaperWatch } from './paper-watch.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
-import { locateSource, placeCompiledSource, readFile, saveSource } from './manuscript-source.ts';
+import { draftSources, locateSource, placeCompiledSource, readFile, saveSource } from './manuscript-source.ts';
+import { cacheState, clearProjectCache, clearRecoveryDraft, clearRecoveryDrafts, clearSystemCache, readRecoveryDraft, saveCacheSettings, saveRecoveryDraft } from './cache-settings.ts';
 import { referenceFiles, sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
@@ -73,7 +74,7 @@ import { attachmentIds } from './attachments.ts';
 import { parseBrowserResources } from './browser-resources.ts';
 import { PaperImports, openFolder } from './imports.ts';
 import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
-import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, searchRepositoryFiles, uploadRepositoryFiles } from './repository-files.ts';
+import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, resolveRepositoryFigure, revealRepositoryPath, searchRepositoryFiles, uploadRepositoryFiles } from './repository-files.ts';
 import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
@@ -2465,8 +2466,33 @@ export async function buildApp(options: AppOptions) {
     const found = await locateSource(manuscripts, project.id, project.path, string(b.key, 'Preview key', 64), Number(b.page), b.rect, rects, typeof b.quote === 'string' ? b.quote.slice(0, 20000) : '');
     return { ...found, source: found.source ? authored(project.id, found.source) : null };
   });
+  app.get('/api/cache-settings', () => cacheState(store));
+  app.post('/api/cache-settings', request => saveCacheSettings(store, request.body));
+  app.post('/api/cache-settings/clear', () => clearRecoveryDrafts(store));
+  app.post('/api/cache-settings/system/clear', () => clearSystemCache());
+  app.post<{ Params: { id: string } }>('/api/projects/:id/cache/clear', project(), async request => {
+    const current = store.project(request.params.id);
+    if (manuscripts.busyForProject(current.id)) {
+      throw Object.assign(new Error('Wait for the current compilation to finish before clearing the project cache.'), { statusCode: 409 });
+    }
+    const cacheRoot = await manuscripts.cacheRoot(current.path);
+    return clearProjectCache(cacheRoot, manuscripts.protectedCachePaths(current.id));
+  });
+  app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript/recovery', project(), request => ({ draft: readRecoveryDraft(store, request.params.id) }));
+  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript/recovery', { ...project(), bodyLimit: 64 * 1024 * 1024 }, request => ({ savedAt: saveRecoveryDraft(store, request.params.id, request.body)?.savedAt ?? null }));
+  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript/recovery/clear', project(), request => { clearRecoveryDraft(store, request.params.id); return { ok: true }; });
   app.get<{ Params: { id: string }; Querystring: { file?: string } }>('/api/projects/:id/manuscript/source', project(), async request =>
     authored(request.params.id, await readFile(store.project(request.params.id).path, request.query.file)));
+  app.post<{ Params: { id: string }; Body: { document: string; files: unknown } }>('/api/projects/:id/manuscript/source/preview', { ...project(), bodyLimit: 64 * 1024 * 1024 }, async (request, reply) => {
+    const current = store.project(request.params.id);
+    const controller = new AbortController(), closed = () => controller.abort();
+    reply.raw.on('close', closed);
+    try {
+      const document = string(request.body?.document, 'Document', 1024);
+      const files = await draftSources(current.path, request.body.files, controller.signal);
+      return await manuscripts.previewDraft(current.id, current.path, document, files, controller.signal);
+    } finally { reply.raw.off('close', closed); }
+  });
   app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript/source', { ...project(), bodyLimit: 64 * 1024 * 1024 }, request => {
     const project = store.project(request.params.id);
     // Like reverting a change: one Git write at a time, never during a commit.
@@ -2475,7 +2501,7 @@ export async function buildApp(options: AppOptions) {
       return { ...saved, source: authored(project.id, saved.source), tree: await manuscripts.written(project.id, project.path), at };
     })));
   });
-  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string; taskId?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string; revision?: string; taskId?: string; split?: string; columns?: string; rows?: string; scaled?: string; image?: string; word?: string; wordIndex?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
     if (q.taskId) {
       const current = store.task(q.taskId);
@@ -2483,7 +2509,8 @@ export async function buildApp(options: AppOptions) {
       return placeCompiledSource(manuscripts, manuscripts.compiled(project.id, String(q.key || '')), q.file, q.start, q.end, undefined, undefined, current.worktree);
     }
     const build = manuscripts.compiled(project.id, String(q.key || ''));
-    return placeCompiledSource(manuscripts, build, q.file, q.start, q.end, q.near, undefined, q.revision ? project.path : undefined, q.revision);
+    const word = typeof q.word === 'string' && q.word.trim() ? q.word.trim().slice(0, 120) : undefined;
+    return placeCompiledSource(manuscripts, build, q.file, q.start, q.end, q.near, undefined, q.revision ? project.path : undefined, q.revision, q.split === '1', Number(q.columns) || 0, Number(q.image) || 0, Number(q.rows) || 0, q.scaled === '1', word, Number(q.wordIndex) || 0);
   });
   app.post<{ Params: { id: string }; Body: { files?: unknown } }>('/api/tasks/:id/reference-files', task, request => {
     const { worktree } = store.task(request.params.id);
@@ -2710,9 +2737,9 @@ export async function buildApp(options: AppOptions) {
     }));
   });
   // Exact word places for the PDF view's selection layer; immutable per build key.
-  app.get<{ Params: { id: string }; Querystring: { key?: string; page?: string } }>('/api/projects/:id/manuscript/words', project(), async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { key?: string; page?: string; stops?: string } }>('/api/projects/:id/manuscript/words', project(), async (request, reply) => {
     const project = store.project(request.params.id);
-    const words = await manuscripts.words(project.id, String(request.query.key || ''), Number(request.query.page));
+    const words = await manuscripts.words(project.id, String(request.query.key || ''), Number(request.query.page), request.query.stops === '1');
     return reply.header('Cache-Control', 'private, max-age=31536000, immutable').send(words);
   });
   const pdfName = (name: string, suffix = '') => (name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'manuscript') + suffix + '.pdf';
@@ -2765,6 +2792,33 @@ export async function buildApp(options: AppOptions) {
   // Local images beside a Markdown document (or inside the project document's folder).
   app.get<{ Params: { id: string }; Querystring: { path?: string; doc?: string } }>('/api/projects/:id/manuscript/asset', project(), (request, reply) =>
     sendDocumentAsset(request.params.id, String(request.query.path || ''), reply, typeof request.query.doc === 'string' ? request.query.doc : undefined));
+  // LaTeX figure assets: \includegraphics paths may omit the extension, sit
+  // relative to the repository root, or use \graphicspath.
+  app.get<{ Params: { id: string }; Querystring: { path?: string; doc?: string } }>('/api/projects/:id/manuscript/figure', project(), (request, reply) => {
+    const current = store.project(request.params.id);
+    const file = resolveRepositoryFigure(current.path, typeof request.query.doc === 'string' ? request.query.doc : undefined, request.query.path);
+    if (!file) throw Object.assign(new Error('The image could not be found.'), { statusCode: 404 });
+    reply.type(file.mime)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, '%27')}`)
+      .header('Cache-Control', 'private, no-cache');
+    if (file.mime === 'image/svg+xml') reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    return reply.send(fs.createReadStream(file.abs));
+  });
+  // A compiled page rendered as vector SVG, used to preview figures drawn in
+  // LaTeX (TikZ, pgfplots) that have no \includegraphics asset to load.
+  app.get<{ Params: { id: string }; Querystring: { key?: string; page?: string } }>('/api/projects/:id/manuscript/page.svg', project(), async (request, reply) => {
+    const project = store.project(request.params.id), key = String(request.query.key || ''), page = Number(request.query.page);
+    if (!Number.isSafeInteger(page) || page < 0) throw Object.assign(new Error('Page number is missing.'), { statusCode: 400 });
+    const svg = await manuscripts.pageSvg(manuscripts.pdf(project.id, key), page);
+    if (!svg) throw Object.assign(new Error('Page not found.'), { statusCode: 404 });
+    return reply
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+      .header('Cache-Control', 'private, max-age=31536000, immutable')
+      .type('image/svg+xml; charset=utf-8')
+      .send(svg);
+  });
   // The same build with standard PDF annotations for its current notes.
   app.get<{ Params: { id: string }; Querystring: { key?: string; includeResolved?: string } }>('/api/projects/:id/manuscript/annotated.pdf', project(), async (request, reply) => {
     const project = store.project(request.params.id), key = String(request.query.key || '');

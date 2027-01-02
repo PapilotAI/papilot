@@ -822,25 +822,66 @@ async function engine() {
 // layer: [text, left, baseline, font size, width, ends a line], in points from
 // the page's top left. pdf.js lays a whole line out in a stand-in font and
 // drifts from the printed words mid-line; per-word runs cannot drift.
-export async function pdfWords(pdf: string, page: number) {
+export async function pdfWords(pdf: string, page: number, caretStops = false) {
   const { PdfDocument } = await engine();
   const document = new PdfDocument(pdf);
   try {
     if (!Number.isInteger(page) || page < 0 || page >= document.length) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
-    const { bounds: [x0, y0, x1, y1], words } = document.page(page);
+    const pageInfo = document.page(page);
+    const [x0, y0, x1, y1] = pageInfo.bounds;
+    const words = pageInfo.words;
     const round = (value: number) => Math.round(value * 100) / 100;
+    let stops: number[][] | undefined;
+    if (caretStops) {
+      // Pair the printed characters with each word so carets follow the
+      // glyph widths, including ligatures that cover several source letters.
+      const runs: { text: string; rect: [number, number, number, number] }[][] = [];
+      for (const line of pageInfo.lines) {
+        let run: (typeof runs)[number] | undefined;
+        for (const char of line.chars) {
+          if (/\s/u.test(char.text)) { run = undefined; continue; }
+          if (!run) { run = []; runs.push(run); }
+          run.push(char);
+        }
+      }
+      stops = words.map((word, index) => {
+        const left = word.rect[0] - x0, values = [0];
+        const run = runs.length === words.length ? runs[index] : undefined;
+        if (run) {
+          let right = left;
+          for (const char of run) {
+            right = Math.max(right, char.rect[2] - x0);
+            const count = char.text.normalize('NFKC').length;
+            const previous = values.at(-1)!;
+            for (let i = 1; i <= count; i++) values.push(round(previous + (right - left - previous) * i / count));
+          }
+        } else {
+          const count = word.text.normalize('NFKC').length;
+          for (let i = 1; i <= count; i++) values.push(round((word.rect[2] - word.rect[0]) * i / count));
+        }
+        return values;
+      });
+    }
     return {
       width: round(x1 - x0), height: round(y1 - y0),
       words: words.map(({ text, rect, baseline, size, line }, i) => [
         text, round(rect[0] - x0), round(baseline - y0), round(size), round(rect[2] - rect[0]), words[i + 1]?.line === line ? 0 : 1,
       ] as [string, number, number, number, number, number]),
+      ...(stops ? { stops } : {}),
     };
   } finally { document.close(); }
 }
 
 function unexplainedErrors(details: string[], problems: StoredProblem[]) {
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
-  return details.filter(line => line.trim() && !/==> Fatal error occurred|^Emergency stop/.test(line) && !problems.some(problem => plain(line).includes(plain(problem.message).replace(/^[^:]+:\d+: /, ''))));
+  const hasError = problems.some(problem => problem.severity === 'error');
+  return details.filter(line => {
+    if (!line.trim() || /==> Fatal error occurred|^Emergency stop/.test(line)) return false;
+    // TeX Live on Windows appends the launcher's own file:line and exit
+    // status. Keep it if it is the only explanation for a failed build.
+    if (hasError && /(?:^|[\\/])runscript\.tlu:\d+: command failed with exit code \d+/i.test(line)) return false;
+    return !problems.some(problem => plain(line).includes(plain(problem.message).replace(/^[^:]+:\d+: /, '')));
+  });
 }
 
 // `problems` come from the last finished build. They are placed on the PDF
@@ -1124,6 +1165,29 @@ export class Manuscripts extends EventEmitter {
     }
     const shown = key ? this.shown.get(`${projectId}:${key}`) : undefined;
     return shown && fs.existsSync(shown.pdf) ? shown : null;
+  }
+
+  /** Cache files backing the PDF(s) currently open for this paper, including
+   *  a visual-editor draft preview, so clearing derived caches never pulls the
+   *  pages out from under the reader. */
+  protectedCachePaths(projectId: string): string[] {
+    const ids = [projectId, ...this.projectSessions(projectId)], paths = new Set<string>();
+    for (const id of ids) {
+      const build = this.builds.get(id);
+      if (build?.pdf) paths.add(build.pdf);
+      if (build?.log) paths.add(build.log);
+      if (build?.logFolder) paths.add(build.logFolder);
+      let latestShown: string | undefined;
+      for (const [key, shown] of this.shown) if (key.startsWith(`${id}:`)) latestShown = shown.pdf;
+      if (latestShown) paths.add(latestShown);
+    }
+    return [...paths];
+  }
+
+  /** The paper's cache folder inside its Git state directory. */
+  async cacheRoot(root: string) {
+    const { stateOf } = await engine();
+    return path.join(stateOf(root), 'cache');
   }
 
   /**
@@ -1431,6 +1495,39 @@ export class Manuscripts extends EventEmitter {
     } finally {
       if (this.speculation.get(projectId) === stop) this.speculation.delete(projectId);
     }
+  }
+
+  // Compile the editor's unsaved snapshot through the same cache and compiler
+  // as Save. Only register the PDF for reading, never replace the live build.
+  async previewDraft(projectId: string, root: string, document: string, files: Record<string, Buffer>, signal: AbortSignal) {
+    const { buildWithLocalInputs, readLookedFor, Repo, loadProject, PdfDocument, BuildError } = await engine();
+    const project = loadProject(root, undefined, document);
+    if (project.format !== 'latex' || project.main !== document) throw new Error('Invalid source edit.');
+    const repo = new Repo(root);
+    const tree = await this.snapshot(root);
+    signal.throwIfAborted();
+    const draft = await repo.treeWithAsync(tree, files);
+    signal.throwIfAborted();
+    let result: BuildInfo;
+    try {
+      // Discover files referenced only by the draft, without publishing its
+      // lookups to the saved manuscript's watcher or review sessions.
+      const session = this.existingSession(projectId, document);
+      const names = localOf(this.builds.get(session)?.local, project)?.names ?? readLookedFor(project);
+      const local = await buildWithLocalInputs(project, repo, draft, names, { signal, priority: 'foreground' });
+      signal.throwIfAborted();
+      if (!local.build || local.error) return { failed: true };
+      result = local.build;
+    } catch (error) {
+      if (error instanceof BuildError) return { failed: true };
+      throw error;
+    }
+    signal.throwIfAborted();
+    if (result.errors?.length) return { failed: true };
+    const pages = await pageSizes(PdfDocument, result.pdf);
+    const key = previewKey(result.key, result.pdf, result.root);
+    this.remember(projectId, key, result.pdf, result.root, project.source_dir, project.main, result.cwd);
+    return { key, pages };
   }
 
   /** The root document the paper compiles, or undefined when it has none
@@ -2093,10 +2190,10 @@ export class Manuscripts extends EventEmitter {
   // a marked region arrives as one rectangle.
   // Word places for the PDF view's selection layer, cached per build and page.
   private wordCache = new Map<string, Awaited<ReturnType<typeof pdfWords>>>();
-  async words(projectId: string, key: string, page: number) {
-    const cacheKey = `${projectId}:${key}:${page}`, cached = this.wordCache.get(cacheKey);
+  async words(projectId: string, key: string, page: number, caretStops = false) {
+    const cacheKey = `${projectId}:${key}:${page}:${caretStops}`, cached = this.wordCache.get(cacheKey);
     if (cached) return cached;
-    const result = await pdfWords(this.pdf(projectId, key), page);
+    const result = await pdfWords(this.pdf(projectId, key), page, caretStops);
     if (this.wordCache.size > 200) this.wordCache.delete(this.wordCache.keys().next().value!);
     this.wordCache.set(cacheKey, result);
     return result;

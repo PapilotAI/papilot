@@ -282,6 +282,7 @@ const regexHighlighter = ViewPlugin.fromClass(class {
 }, { decorations: v => v.decorations });
 
 export const sourceSearch = [
+  EditorState.allowMultipleSelections.of(true),
   search({ top: true, literal: true, createPanel: sourceSearchPanel }),
   replaceOpen,
   EditorView.editorAttributes.of(view => {
@@ -369,10 +370,20 @@ export function sourceSearchPanel(view: EditorView): Panel {
   count.setAttribute('aria-atomic', 'true');
   const previous = button(t('Previous match'), () => previousMatch(view), 'M12 19V5m-7 7 7-7 7 7');
   const next = button(t('Next match'), () => nextMatch(view), 'M12 5v14m7-7-7 7-7-7');
+  const select = button(t('Select all'), () => {
+    if (!matches || matches.capped || !matches.ranges.length) return;
+    const ranges = matches.ranges.map(({ from, to }) => EditorSelection.range(from, to));
+    view.dispatch({ selection: EditorSelection.create(ranges), userEvent: 'select.search.matches' });
+    view.focus();
+  }, 'M3 6V3h3m12 0h3v3m0 12v3h-3M6 21H3v-3M7 9h10M7 15h10');
+  select.name = 'select';
+  count.id = 'source-count-' + panelId;
+  select.setAttribute('aria-describedby', count.id);
+  select.append(count);
   const close = button(t('Close search'), () => closeSearchPanel(view), 'M6 6l12 12M6 18 18 6');
   const single = button(t('Replace'), () => stepMatch(view, 'replace'));
   const all = button(t('Replace all'), () => replaceAllMatches(view));
-  row.append(disclosure, find, matchCase, word, regex, count, previous, next, close);
+  row.append(disclosure, find, matchCase, word, regex, select, previous, next, close);
   replacement.append(replace, single, all);
 
   let query = getSearchQuery(view.state);
@@ -409,6 +420,8 @@ export function sourceSearchPanel(view: EditorView): Panel {
       const total = capped ? `${limit}+` : String(ranges.length);
       status = !ranges.length ? t('No matches') : current ? `${current}/${total}` : total;
     }
+    // Never apply a multi-selection to only a truncated prefix of a long file.
+    select.disabled = !matches || matches.capped || matches.ranges.length === 0;
     if (count.textContent !== status) count.textContent = count.title = status;
   }
 

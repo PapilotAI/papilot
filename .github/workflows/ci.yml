@@ -367,6 +367,9 @@ jobs:
       - name: manuscript-source
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-manuscript-source.mjs
+      - name: visual-editor
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node --import tsx scripts/check-visual-editor.mjs
       - name: source-completions
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-source-completions.mjs

@@ -139,10 +139,10 @@ try {
   await expect(away).toBeVisible();
 
   // The window follows the workspace's theme.
-  const lightBackground = await page.locator('.panel-group').first().evaluate(element => getComputedStyle(element).backgroundColor);
+  const background = () => popup.locator('.popout-root').evaluate(element => getComputedStyle(element).backgroundColor);
+  const lightBackground = await background();
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect.poll(() => popup.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
-  const background = () => popup.locator('.popout-root').evaluate(element => getComputedStyle(element).backgroundColor);
   assert.equal(await background(), await page.locator('.panel-group').first().evaluate(element => getComputedStyle(element).backgroundColor));
   assert.notEqual(await background(), lightBackground);
   await popup.screenshot({ path: 'test-results/source-popout-dark.png' });
@@ -218,7 +218,7 @@ try {
     await page.getByRole('menuitemradio', { name: 'Open in a new window', exact: true }).click();
   })()]);
   watch(panelWindow);
-  await expect(panelWindow.getByRole('tab', { name: 'intro.tex' })).toBeVisible();
+  await expect(panelWindow.locator('.panel-tabs').getByRole('tab', { name: 'intro.tex' })).toBeVisible();
   await expect(panelWindow.locator('.panel-tab-action')).toHaveCount(0);
   await panelWindow.close();
   await expect(page.locator('.panel-group:has([data-tab="new"])')).toBeVisible();
@@ -558,7 +558,10 @@ async function checkSourceSearch(page, field) {
   await expect(status).toHaveText('2/2');
   await find.press('Shift+F3');
   await expect(status).toHaveText('1/2');
-  await find.press('Escape');
+  await button('Select all').click();
+  await expect(field).toBeFocused();
+  await expect(editor.locator('.cm-selectionBackground')).toHaveCount(2);
+  await field.press('Escape');
   await expect(field).toBeFocused();
   await field.press('ControlOrMeta+f');
   await expect(find).toHaveValue('pelicans');
@@ -631,6 +634,7 @@ async function checkSourceSearch(page, field) {
   await find.fill('missing');
   await find.fill('bird');
   await expect(status).toHaveText('999+');
+  await expect(button('Select all')).toBeDisabled();
   await find.fill('missing');
   await expect(status).toHaveText('No matches');
   await find.press('Escape');

@@ -41,8 +41,8 @@ export interface SourceEditorOptions {
   onShowInPdf?: () => boolean;
   /** Escape outside the search panel; returns whether it was used. */
   onEscape: () => boolean;
-  /** The main cursor moved to another line (0-based) by the author. */
-  onCursor?: (line: number) => void;
+  /** The main cursor moved (0-based line and column) by the author. */
+  onCursor?: (line: number, column: number) => void;
   /** A change bar was clicked, at a line (0-based) of its change. */
   onChangeBar?: (line: number) => void;
   /** An action of a review card shown in the text was pressed, for its changes. */
@@ -1112,8 +1112,10 @@ export class SourceCodeEditor {
       ]),
       EditorView.updateListener.of(update => {
         if (update.docChanged && !this.silent) options.onChange();
-        if (options.onCursor && update.selectionSet && !this.silent && update.transactions.some(tr => tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete')))
-          options.onCursor(update.state.doc.lineAt(update.state.selection.main.head).number - 1);
+        if (options.onCursor && update.selectionSet && !this.silent && update.transactions.some(tr => tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete'))) {
+          const head = update.state.selection.main.head, line = update.state.doc.lineAt(head);
+          options.onCursor(line.number - 1, head - line.from);
+        }
       }),
     ] });
   }

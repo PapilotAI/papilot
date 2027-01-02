@@ -25,6 +25,7 @@ import { AboutSettings, LicenseSettings } from './about-settings.tsx';
 import { DiagnosticsSettings, type DiagnosticsSettingsProps } from './diagnostics-settings.tsx';
 import { ToolRequirement, type GitRequirementActions, type RequirementsState } from './system-requirements.tsx';
 import { LatexSettings } from './latex-settings.tsx';
+import { CacheSettings, type CacheSettingsOptions } from './cache-settings.tsx';
 import { VoiceSettings } from './voice/settings.tsx';
 import { ExperimentSettings } from './experiment-settings.tsx';
 import { UpdateSettings, type UpdateApi } from './update-notice.tsx';
@@ -42,14 +43,14 @@ import { useConnectAuth } from './connect/provider.tsx';
 import { initialsFor } from './host-account-menu.tsx';
 import type { ConnectState, HostChrome, OverleafState } from '../shared.ts';
 
-export type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'review' | 'quickNotes' | 'voice' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'overleaf' | 'library' | 'experiments';
+export type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'review' | 'quickNotes' | 'voice' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'overleaf' | 'library' | 'experiments' | 'cache';
 export type SettingsInitialPage = SettingsPage | 'git-conflicts' | 'updates';
 type SettingsEntry = { page: SettingsPage; label: string; icon: string; keywords?: string };
 
 // Shared with the review page's bibliography checks.
 const REFERENCE_CHECKS = 'papilot:review:references';
 
-export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppearance, themesApi, onClose, onOpenSetupGuide, diagnostics, requirements, skills, activity, updates, modelDefaults, workflow, chatgptPro, overleaf, zotero, connect, commitWriter, conflictWriter, refreshUsage, memory, host, singleAgent = false, initialPage = 'general', initialPageSeq = 0 }: AppearanceSettingsProps & { onClose: () => void; onOpenSetupGuide?: () => void; diagnostics?: DiagnosticsSettingsProps; requirements?: { state: RequirementsState; online: boolean } & GitRequirementActions; skills?: SkillLibraryOptions; activity?: LoadActivity; memory?: MemorySettingsOptions; updates?: UpdateApi; modelDefaults: ModelDefaultSettingsProps; commitWriter?: CommitMessageChoice; conflictWriter: CommitMessageChoice; refreshUsage?: RefreshUsage; workflow?: CollaborationSettingsProps; chatgptPro?: ChatgptProSettingsProps; overleaf?: { api: UpdateApi; state: OverleafState | undefined }; zotero?: ZoteroApi; connect?: { state: ConnectState; api: ConnectApi; onChanged: () => Promise<void> }; host?: HostChrome; singleAgent?: boolean; initialPage?: SettingsInitialPage; initialPageSeq?: number }) {
+export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppearance, themesApi, onClose, onOpenSetupGuide, diagnostics, requirements, skills, activity, updates, modelDefaults, workflow, chatgptPro, overleaf, zotero, connect, commitWriter, conflictWriter, refreshUsage, memory, cache, host, singleAgent = false, initialPage = 'general', initialPageSeq = 0 }: AppearanceSettingsProps & { onClose: () => void; onOpenSetupGuide?: () => void; diagnostics?: DiagnosticsSettingsProps; requirements?: { state: RequirementsState; online: boolean } & GitRequirementActions; skills?: SkillLibraryOptions; activity?: LoadActivity; memory?: MemorySettingsOptions; updates?: UpdateApi; modelDefaults: ModelDefaultSettingsProps; commitWriter?: CommitMessageChoice; conflictWriter: CommitMessageChoice; refreshUsage?: RefreshUsage; workflow?: CollaborationSettingsProps; chatgptPro?: ChatgptProSettingsProps; overleaf?: { api: UpdateApi; state: OverleafState | undefined }; zotero?: ZoteroApi; connect?: { state: ConnectState; api: ConnectApi; onChanged: () => Promise<void> }; host?: HostChrome; singleAgent?: boolean; cache?: CacheSettingsOptions; initialPage?: SettingsInitialPage; initialPageSeq?: number }) {
   const hosted = Boolean(host);
   const dialog = useRef<HTMLDialogElement>(null);
   const skillControls = useRef<SkillLibraryControls>(null);
@@ -131,6 +132,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
   const showAgentsPage = Boolean(diagnostics && !(hosted && singleAgent));
   const showLatexPage = Boolean(diagnostics && !hosted);
   const showUpdatesPage = Boolean(updates && !hosted);
+  const showCachePage = Boolean(cache && !hosted);
   const showStatisticsPage = Boolean(activity && !(hosted && host?.billingUrl));
   const showExperimentsPage = Boolean(!hosted && (diagnostics?.compiler || workflow || chatgptPro || window.papilotDesktop?.platform === 'darwin'));
   const groups: { label: string; entries: SettingsEntry[] }[] = [
@@ -156,6 +158,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
     ] },
     { label: t('Application'), entries: [
       ...(showStatisticsPage ? [{ page: 'statistics' as const, label: t('Statistics'), icon: 'chart', keywords: `${t('Tokens')} ${t('Spend')} ${t('Agent runs')} ${t('Active hours')} ${t('Accept / Reject')} ${t('Annotations')} ${t('Daily breakdown')}` }] : []),
+      ...(showCachePage ? [{ page: 'cache' as const, label: t('Cache and AutoRecover'), icon: 'folder', keywords: `${t('AutoRecover')} ${t('Cache location')} ${t('AutoRecover file location')} ${t('Save AutoRecover information automatically')} ${t('Cached drafts')}` }] : []),
       ...(showExperimentsPage ? [{ page: 'experiments' as const, label: t('Experiments'), icon: 'flask', keywords: `Typeless PhiTeX ChatGPT Pro ${t('Compile with PhiTeX')} ${t('Enable collaboration mode')} ${t('Enable ChatGPT Pro (web)')}` }] : []),
       { page: 'about', label: t('About Papilot'), icon: 'info', keywords: t('Third-party licenses') },
     ] },
@@ -367,6 +370,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
         {resolvedPage === 'skills' && skills && <SkillLibraryPanel {...skills} controls={skillControls} onClose={onClose}/>}
         {resolvedPage === 'statistics' && showStatisticsPage && activity && <ActivitySettings load={activity} initialProjectId={skills?.project?.id || diagnostics?.project?.id}/>}
         {resolvedPage === 'memory' && memory && <MemorySettings {...memory} hosted={hosted}/>}
+        {resolvedPage === 'cache' && cache && showCachePage && <CacheSettings api={cache.api} project={cache.project}/>}
         </div>
       </div>
     </section>

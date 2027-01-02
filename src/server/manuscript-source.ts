@@ -155,6 +155,30 @@ export async function readFile(root: string, file: unknown): Promise<SourceFile>
   return sourceFile(root, name, await readSource(root, name), [0, 0], [0, 0], false);
 }
 
+// A draft and a save must produce the same bytes, including BOM and CRLF.
+async function sourceEdit(source: Source, text: string) {
+  const eol = source.data.includes('\r\n') ? '\r\n' : '\n';
+  const { splitLines } = await engine();
+  const plain = source.bom && text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const lines = splitLines(plain.replace(/\r\n/g, '\n').replace(/\n/g, eol));
+  const data = Buffer.concat([source.bom ? BOM : Buffer.alloc(0), Buffer.from(lines.join(''), 'utf8')]);
+  return { lines, data };
+}
+
+export async function draftSources(root: string, input: unknown, signal: AbortSignal) {
+  if (!Array.isArray(input)) throw new Error('Invalid source edit.');
+  const files: Record<string, Buffer> = Object.create(null);
+  for (const item of input) {
+    signal.throwIfAborted();
+    const file = fileName(item?.file);
+    if (!/\.tex$/i.test(file) || files[file] || typeof item.text !== 'string' || item.text.includes('\0')) throw new Error('Invalid source edit.');
+    const source = await readSource(root, file);
+    if (revision(source.data) !== item.revision) throw conflict('The source changed while you were editing. Your draft is kept.');
+    files[file] = (await sourceEdit(source, item.text)).data;
+  }
+  return files;
+}
+
 // Saves already applied, so that a retried request returns its result
 // instead of reporting its own write as a conflict.
 const applied = new Map<string, { request: string; revision: string; result: Omit<SourceSave, 'tree' | 'at'> }>();
@@ -175,11 +199,8 @@ export async function saveSource(projectId: string, root: string, input: unknown
     if (done.revision === now) return done.result;
   }
   if (now !== expected) throw conflict('The source changed while you were editing. Your draft is kept.');
-  const eol = source.data.includes('\r\n') ? '\r\n' : '\n';
-  const { splitLines, atomicWrite, opcodesWithin } = await engine();
-  const plain = source.bom && text.startsWith('\uFEFF') ? text.slice(1) : text;
-  const lines = splitLines(plain.replace(/\r\n/g, '\n').replace(/\n/g, eol));
-  const data = Buffer.concat([source.bom ? BOM : Buffer.alloc(0), Buffer.from(lines.join(''), 'utf8')]);
+  const { atomicWrite, opcodesWithin } = await engine();
+  const { lines, data } = await sourceEdit(source, text);
   atomicWrite(source.target, data);
   const ops = opcodesWithin(source.lines, lines, 1000)?.filter(([kind]) => kind !== 'equal');
   const changed: [number, number] = !ops ? [0, lines.length] : ops.length ? [Math.min(...ops.map(op => op[3])), Math.max(...ops.map(op => op[4]))] : [0, 0];
@@ -191,14 +212,14 @@ export async function saveSource(projectId: string, root: string, input: unknown
 
 /** Where lines [start, end) of a file were printed in the PDF named `key`:
  *  the page nearest `near` that shows them, and the box around them there. */
-export async function placeSource(manuscripts: Manuscripts, projectId: string, key: string, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string): Promise<{ place: SourcePlace | null }> {
-  return placeCompiledSource(manuscripts, manuscripts.compiled(projectId, key), file, start, end, near, anchorQuote);
+export async function placeSource(manuscripts: Manuscripts, projectId: string, key: string, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, split = false, tableColumns = 0, image = 0, tableRows = 0, tableScaled = false, word?: string, wordIndex = 0): Promise<{ place: SourcePlace | null }> {
+  return placeCompiledSource(manuscripts, manuscripts.compiled(projectId, key), file, start, end, near, anchorQuote, undefined, undefined, split, tableColumns, image, tableRows, tableScaled, word, wordIndex);
 }
 
 /** Use the same mapping for manuscript previews and task review builds. An
  *  editor can require that its on-disk source still matches the build. The
  *  PDF reader places the lines, off the server's event loop. */
-export async function placeCompiledSource(reader: { placePassage(request: PassageRequest): Promise<SourcePlace | null> }, build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string, expectedRevision?: string): Promise<{ place: SourcePlace | null; stale?: true; markdown?: true }> {
+export async function placeCompiledSource(reader: { placePassage(request: PassageRequest): Promise<SourcePlace | null> }, build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string, expectedRevision?: string, split = false, tableColumns = 0, image = 0, tableRows = 0, tableScaled = false, word?: string, wordIndex = 0): Promise<{ place: SourcePlace | null; stale?: true; markdown?: true }> {
   const name = fileName(file), from = lineNumber(start), to = Math.max(from + 1, lineNumber(end));
   const relative = path.posix.relative(build.sourceDir || '.', name);
   if (!relative || relative === '..' || relative.startsWith('../')) return { place: null };
@@ -217,8 +238,19 @@ export async function placeCompiledSource(reader: { placePassage(request: Passag
       return { place: null, stale: true };
     if (markdown) return { place: null, markdown: true };
   }
-  // A long passage asks SyncTeX about a sample of its lines.
-  const count = to - from, asked = Math.min(count, 6), lines = [...new Set(Array.from({ length: asked }, (_, index) => from + 1 + Math.round(index * (count - 1) / Math.max(1, asked - 1))))];
-  const place = await reader.placePassage({ pdf: build.pdf, input, lines, near: Number.isInteger(Number(near)) ? Number(near) : 0, quote: anchorQuote, root: build.root, cwd: build.cwd });
+  // A jump only needs a sample. An editable paragraph needs every line,
+  // including the lines on either side of column and page breaks. Bound
+  // long requests by the actual compiled file before allocating the array.
+  const count = to - from;
+  let lines: number[];
+  if ((split || tableColumns > 0) && count > 6) {
+    const compiled = await readSource(build.root, relative);
+    if (from >= compiled.lines.length) return { place: null };
+    lines = Array.from({ length: Math.min(to, compiled.lines.length) - from }, (_, index) => from + index + 1);
+  } else {
+    const asked = Math.min(count, 6);
+    lines = Array.from({ length: asked }, (_, index) => from + 1 + Math.round(index * (count - 1) / Math.max(1, asked - 1)));
+  }
+  const place = await reader.placePassage({ pdf: build.pdf, input, lines, near: Number.isInteger(Number(near)) ? Number(near) : 0, quote: anchorQuote, root: build.root, cwd: build.cwd, split, tableColumns, tableRows, tableScaled, image, word, wordIndex });
   return { place };
 }

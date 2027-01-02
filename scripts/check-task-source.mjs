@@ -214,7 +214,9 @@ try {
 
   // LaTeX on a change opens its file beside the chat, at the change, not in the card.
   await viewer.locator('.change.current .source-toggle').click();
-  const tab = side.getByRole('tab', { name: 'method.tex' }), chat = side.getByRole('tab', { name: 'Edit three pages' });
+  // A source file can also be the active tab inside the source editor.
+  const panelTabs = side.locator('.panel-tabs');
+  const tab = panelTabs.getByRole('tab', { name: 'method.tex' }), chat = side.getByRole('tab', { name: 'Edit three pages' });
   await expect(tab).toHaveAttribute('aria-selected', 'true');
   await expect(tab).toHaveAttribute('title', `${METHOD} · Edit three pages`);
   await expect(viewer.locator('.change.current .source'), 'the card shows no source of its own').toHaveCount(0);
@@ -380,7 +382,7 @@ try {
   // changes must stay on the read-only historical snapshot (never silently
   // reopening the live worktree), and returning to the live round restores the draft.
   await viewer.locator('.change.current .source-toggle').click();
-  await expect(side.getByRole('tab', { name: 'method.tex' })).toHaveAttribute('aria-selected', 'true');
+  await expect(panelTabs.getByRole('tab', { name: 'method.tex' })).toHaveAttribute('aria-selected', 'true');
   await side.locator('.cm-line', { hasText: 'Typed in Papilot.' }).click();
   await page.keyboard.type('LIVE_DRAFT_KEEP ');
   await expect.poll(text).toContain('LIVE_DRAFT_KEEP ');
@@ -394,7 +396,7 @@ try {
   await expect(viewer.locator('.banner').filter({ hasText: 'Viewing earlier changes.' })).toBeVisible({ timeout: 60000 });
   await expect(viewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
   await viewer.locator('.change.current .source-toggle').click();
-  await expect(side.getByRole('tab', { name: 'method.tex' }), 'an earlier round opens the workspace editor').toHaveAttribute('aria-selected', 'true');
+  await expect(panelTabs.getByRole('tab', { name: 'method.tex' }), 'an earlier round opens the workspace editor').toHaveAttribute('aria-selected', 'true');
   await expect(side.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
   await expect(side.locator('.source-panel-note')).toHaveText('Read-only');
   await expect(side.locator('.source-panel-save')).toHaveCount(0);
@@ -522,7 +524,7 @@ try {
   const compareSource = viewer.locator('.compare-actions .source-toggle');
   await expect(compareSource).toBeVisible({ timeout: 30000 });
   await compareSource.click();
-  await expect(side.getByRole('tab', { name: 'method.tex' })).toHaveAttribute('aria-selected', 'true');
+  await expect(panelTabs.getByRole('tab', { name: 'method.tex' })).toHaveAttribute('aria-selected', 'true');
   await expect(sideBySide).toHaveAttribute('aria-pressed', 'true');
   await side.locator('[data-tab="task-source"] .panel-tab-close').click();
   await sideBySide.click();
@@ -653,13 +655,13 @@ try {
     await expect.poll(text).toContain('year={2027}');
     const crlfCard = viewer.locator('.change').filter({ hasText: 'crlf.tex' });
     await crlfCard.locator('.source-toggle').click();
-    await expect(side.getByRole('tab', { name: 'crlf.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'crlf.tex' })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(text).toContain('Windows line two edited.');
     await expect(side.locator('.cm-review-card'), 'CRLF files omit inline review overlays').toHaveCount(0);
     // Explicit Show LaTeX source on a figures/*.tex whole-file change routes to Papilot's workspace editor, not inline source.
     const figureCard = viewer.locator('.change').filter({ hasText: 'table.tex' });
     await figureCard.locator('.comparison-notice[data-reason="identical"]').getByRole('button', { name: 'Show LaTeX source', exact: true }).click();
-    await expect(side.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
     await expect(side.locator('.cm-editor')).toBeVisible();
     await expect.poll(text).toContain('Figure table text.% figure comment');
     await expect(viewer.locator('.change .source'), 'figure .tex source inspection opens the workspace editor, not an inline card').toHaveCount(0);
@@ -685,14 +687,14 @@ try {
     await expect(viewer.getByRole('progressbar', { name: `${otherQuietUnits.length + 1} of ${quietDetail.units.length} decided`, exact: true })).toBeVisible({ timeout: 15000 });
     // Now table.tex is the sole pending change, so Reject/Undo keeps it open in place.
     await figureCard.locator('.comparison-notice[data-reason="identical"]').getByRole('button', { name: 'Show LaTeX source', exact: true }).click();
-    await expect(side.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(text).toContain('Figure table text.% figure comment');
     await figureCard.locator('.actions button.reject').click();
-    await expect(side.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(text, { timeout: 30000 }).not.toContain('% figure comment');
     await expect.poll(text, { timeout: 30000 }).toContain('Figure table text.');
     await page.keyboard.press('ControlOrMeta+z');
-    await expect(side.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'table.tex' })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(text, { timeout: 30000 }).toContain('Figure table text.% figure comment');
     // Undo added-note.tex's accept and accept table.tex so added-note.tex becomes the sole pending change.
     await page.keyboard.press('ControlOrMeta+z');
@@ -710,7 +712,7 @@ try {
     const zhAddedCard = viewer.locator('.change').filter({ hasText: 'added-note.tex' });
     await zhAddedCard.locator('.change-number').click();
     await zhAddedCard.locator('.source-toggle').click();
-    await expect(side.getByRole('tab', { name: 'added-note.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'added-note.tex' })).toHaveAttribute('aria-selected', 'true');
     await side.locator('.cm-line', { hasText: 'Newly added auxiliary note.' }).click();
     await page.keyboard.type('ADDED_DRAFT ');
     await expect.poll(text).toContain('ADDED_DRAFT ');
@@ -834,7 +836,12 @@ try {
       clients.set(fMulti.root, { url: appMulti.url, token: appMulti.csrf, get: route => callMulti(route), post: (route, body = {}) => callMulti(route, body) });
       store.saveProject({ id: 'multi-paper', path: fMulti.root, name: 'Multi Paper', createdAt: 3 });
       store.saveTask({ id: 'multi-stamp', projectId: 'multi-paper', name: multi.name, title: multi.title, instructions: '', worktree: multi.worktree, threadId: null, turnId: null, model: null, status: 'reviewing', deferred: true, createdAt: 4, updatedAt: 4, feedbackCursor: 0, error: null, review: null });
-      await workspace.refresh('multi-stamp');
+      // A refresh can leave the task visible without a round while its project
+      // is unavailable. Load the viewer only after the fixture is published.
+      await expect.poll(async () => {
+        await workspace.refresh('multi-stamp');
+        return store.task('multi-stamp').review?.round;
+      }, { message: 'The multi-unit review round is available before reload', timeout: 15000 }).toBe(multiRound);
       await page.evaluate(() => { localStorage.setItem('papilot:task', 'multi-stamp'); localStorage.setItem('papilot:project', 'multi-paper'); });
       await page.reload();
       await expect(viewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
@@ -889,7 +896,7 @@ try {
     await expect(viewer.locator('.comparison-notice[data-reason="baseline-failed"]')).toContainText('No PDF comparison because the previous version could not be compiled.');
     await page.screenshot({ path: 'test-results/source-only-papilot-light.png' });
     await viewer.locator('.comparison-notice').getByRole('button', { name: 'Show LaTeX source', exact: true }).click();
-    await expect(side.getByRole('tab', { name: 'main.tex' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: 'main.tex' })).toHaveAttribute('aria-selected', 'true');
     await expect(viewer.locator('.change .source'), 'sourceOnly explicit source routes to workspace editor').toHaveCount(0);
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -983,6 +990,12 @@ try {
       await mobilePage.getByRole('button', { name: 'Show task list', exact: true }).click();
       await mobilePage.locator('.manuscript-link').click();
       await mobilePage.locator('.pdf-modes').getByRole('button', { name: 'Uncommitted', exact: true }).click();
+      // Check the initial comparison before opening a source card in the inline view.
+      const mobileComparison = mobilePage.locator('.review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+      await expect(mobileComparison).toHaveAttribute('aria-pressed', 'true', { timeout: 60000 });
+      await expect(mobileViewer.locator('.compare-page').first()).toBeVisible({ timeout: 60000 });
+      await mobileComparison.click();
+      await expect(mobileComparison).toHaveAttribute('aria-pressed', 'false');
       await expect(mobileViewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
       await mobileViewer.locator('.change.current .source-toggle').click();
       await expect(mobilePage.locator('.source-panel .cm-editor')).toBeVisible();
@@ -997,6 +1010,8 @@ try {
       await expect(mobileSave).toBeDisabled({ timeout: 30000 });
       await mobilePage.locator('.source-panel-close').click();
       await expect(mobilePage.locator('.manuscript .review-frame')).toBeVisible();
+      // Saving starts a build. Keep the fixture database open until its PDF is current.
+      await expect.poll(async () => (await manuscripts.state('paper', f.root)).build.current, { timeout: 90000 }).toBe(true);
     } finally {
       await mobilePage.close();
     }

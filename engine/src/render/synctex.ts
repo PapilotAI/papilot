@@ -534,12 +534,8 @@ export class SynctexIndex {
     }
     return rows;
   }
-  baseline(
-    page: number,
-    x: number,
-    y: number,
-  ): [flowBaseline: number, ownBaseline: number][] {
-    if (!this.exports || !this.open) return [];
+  private pageBoxes(page: number) {
+    if (!this.exports || !this.open) return;
     if (!this.boxes.has(page)) {
       const count = this.exports.st_boxes(page),
         data = new Float64Array(
@@ -555,9 +551,28 @@ export class SynctexIndex {
           .sort((a, b) => a[1] - b[1]);
       this.boxes.set(page, boxTree(boxes));
     }
+    return this.boxes.get(page)!;
+  }
+  /** TeX horizontal boxes in a printed band, in PDF points on a 1-based page. */
+  horizontalBoxes(page: number, top: number, bottom: number): BaselineBox[] {
+    const data = this.pageBoxes(page)?.boxes;
+    const result: BaselineBox[] = [];
+    if (!data) return result;
+    for (let at = 0; at < data.length && data[at + 1] <= bottom; at += 7) {
+      if (data[at + 5] < top || data[at + 5] > bottom || data[at + 2] <= data[at]) continue;
+      result.push(Array.from(data.subarray(at, at + 7)) as BaselineBox);
+    }
+    return result;
+  }
+  baseline(
+    page: number,
+    x: number,
+    y: number,
+  ): [flowBaseline: number, ownBaseline: number][] {
+    const tree = this.pageBoxes(page);
+    if (!tree) return [];
     let distance = Infinity;
     const candidates: number[] = [],
-      tree = this.boxes.get(page)!,
       data = tree.boxes;
     // Keep equal-baseline alternatives for complete-line association: an
     // overflowing script can overlap another line's glyph at the same point.

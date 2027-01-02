@@ -308,7 +308,7 @@ export interface ReviewSources {
   jump: (file: string, lines: [number, number]) => boolean;
   showPlace: (place: SourcePlace) => boolean;
   select: (file: string, line: number) => void; saved: (state: unknown, file: string, line: number) => void; decide: (round: number, changes: string[], action: string) => void }
-export function ReviewFrame({ task, changesOf, tools, lead, completion, onComment, onDecided, onReadyChange, keepPdf, onCurrentChange, sources, onOpenSource, onRetryComparison, retryBusy, onChanges }: { task?: Task; changesOf?: string; tools?: ReactNode; lead?: ReactNode; completion?: ReactNode; onComment?: () => void; onDecided?: () => void; onReadyChange?: (ready: boolean, round?: number) => void; keepPdf?: boolean;
+export function ReviewFrame({ task, changesOf, paged, tools, lead, completion, onComment, onDecided, onReadyChange, keepPdf, onCurrentChange, sources, onOpenSource, onRetryComparison, retryBusy, onChanges }: { task?: Task; changesOf?: string; paged?: boolean; tools?: ReactNode; lead?: ReactNode; completion?: ReactNode; onComment?: () => void; onDecided?: () => void; onReadyChange?: (ready: boolean, round?: number) => void; keepPdf?: boolean;
   onCurrentChange?: (change: CurrentChange) => void; sources?: Ref<ReviewSources>;
   /** Opens a change's source in the workspace's editor. */
   onOpenSource?: (request: OpenSource) => boolean;
@@ -332,6 +332,9 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   const linkedChange = quoteFocus?.note.stop ?? (linkedRound === task?.review?.round ? noteLinks?.focus?.change.stop : undefined);
   const focusSequence = quoteFocus ? `quote:${quoteFocus.sequence}` : undefined;
   const [document, setDocument] = useState<Document | null>(null);
+  useEffect(() => {
+    if (changesOf && document) document.documentElement.toggleAttribute('data-papilot-paged', Boolean(paged));
+  }, [changesOf, document, paged]);
   const [reader, setReader] = useState<PdfReaderState | null>(null);
   const [findOpen, setFindOpen] = useState(false), [query, setQuery] = useState('');
   const findInput = useRef<HTMLInputElement>(null);

@@ -136,6 +136,45 @@ test('the manuscript compiles with the ignored files it reads, and again when on
   }
 });
 
+test('a visual draft discovers its own ignored inputs without changing the saved preview', { skip: !tex && 'needs latexmk and a TeX that reports its file searches', timeout: 180000 }, async () => {
+  const original = '\\documentclass{article}\n\\begin{document}\nOriginal.\n\\end{document}\n';
+  const edited = original.replace('Original.', 'Draft \\input{gen/value}');
+  const fixture = paper(original, 'gen/\n'), { root } = fixture;
+  const manuscripts = new Manuscripts();
+  const settle = async () => {
+    let { build } = await manuscripts.state('paper', root);
+    while (build.status === 'building') { await sleep(50); build = (await manuscripts.state('paper', root)).build; }
+    assert.equal(build.status, 'ready', build.error);
+    return build.key;
+  };
+  const preview = async (source: string) => {
+    const draft = await manuscripts.previewDraft('paper', root, 'main.tex', { 'main.tex': Buffer.from(source) }, new AbortController().signal);
+    assert.ok(draft.key);
+    return draft.key;
+  };
+  try {
+    fixture.write('gen/value.tex', 'ALPHA');
+    const saved = await settle();
+    assert.equal(await preview(original), saved, 'undoing an edit restores the saved build');
+    const first = await preview(edited);
+    assert.match(text(manuscripts.pdf('paper', first)), /Draft ALPHA/);
+    fixture.write('gen/value.tex', 'BETA');
+    const second = await preview(edited);
+    assert.notEqual(first, second);
+    assert.match(text(manuscripts.pdf('paper', second)), /Draft BETA/);
+    assert.equal(manuscripts.currentKey('paper'), saved);
+    assert.deepEqual([...manuscripts.localFiles('paper')], []);
+    assert.ok(!readLookedFor(loadProject(root)).includes('gen/value.tex'));
+    assert.equal(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), original);
+    fixture.write('main.tex', edited);
+    await manuscripts.written('paper', root);
+    assert.equal(await settle(), second, 'save compiles with the same inputs as the draft');
+  } finally {
+    manuscripts.forgetProject('paper');
+    fixture.close();
+  }
+});
+
 test('a paper without ignored files compiles once, and one that never agrees with its files says so', { skip: !tex && 'needs latexmk and a TeX that reports its file searches', timeout: 300000 }, async () => {
   // With state.tex in place the document rewrites it, so it is the build's
   // own product; without it the document looks for the author's.

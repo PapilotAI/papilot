@@ -998,8 +998,10 @@ try {
   await page.setViewportSize({ width: 1024, height: 900 });
   await manuscriptDivider.focus(); await page.keyboard.press('Home');
   const narrowPdfToolbar = page.getByRole('toolbar', { name: 'PDF controls' });
+  const sourceRail = page.locator('.panel-source-column');
+  const sourceRailWidth = await sourceRail.count() ? Math.round((await sourceRail.boundingBox()).width) : 0;
   for (const paneWidth of [360, 384, 408]) {
-    await expect.poll(() => narrowPdfToolbar.evaluate(el => Math.round(el.clientWidth))).toBe(paneWidth);
+    await expect.poll(() => narrowPdfToolbar.evaluate(el => Math.round(el.clientWidth))).toBe(paneWidth - sourceRailWidth);
     assert.equal(await narrowPdfToolbar.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     const toolbarBox = await narrowPdfToolbar.boundingBox(), notesBox = await narrowPdfToolbar.getByRole('button', { name: /^My notes(?: · .+)?$/ }).boundingBox();
     assert.ok(notesBox.x >= toolbarBox.x && notesBox.x + notesBox.width <= toolbarBox.x + toolbarBox.width);
@@ -1015,7 +1017,7 @@ try {
   await contentsTrigger.click();
   const contents = page.getByRole('menu', { name: 'Contents', exact: true });
   assert.deepEqual((await contents.getByRole('menuitemradio').allInnerTexts()).map(text => text.replace(/\s+/g, ' ')), ['Introduction 1', 'Method 2', 'Results 2']);
-  const modesBox = await page.locator('.pdf-toolbar .pdf-modes').boundingBox(), contentsBox = await contentsTrigger.boundingBox();
+  const modesBox = await page.locator('.pdf-toolbar').getByRole('group', { name: 'Show', exact: true }).boundingBox(), contentsBox = await contentsTrigger.boundingBox();
   assert.ok(contentsBox.x >= modesBox.x + modesBox.width && Math.abs(contentsBox.y - modesBox.y) < 3);
   await contents.getByRole('menuitemradio', { name: /^Results/ }).click();
   await expect(page.getByLabel('Page number')).toHaveValue('2');

@@ -68,7 +68,7 @@ Final page after recompilation.
   browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
   const errors = [];
 
-  async function open({ theme = 'light', platform = 'MacIntel', viewport = { width: 1440, height: 900 }, isMobile = false, hasTouch = false, desktopBridge = false, withNotesAndProblems = false } = {}) {
+  async function open({ theme = 'light', platform = 'MacIntel', viewport = { width: 1440, height: 900 }, isMobile = false, hasTouch = false, desktopBridge = false, withNotesAndProblems = false, withSuggestion = false } = {}) {
     const page = await browser.newPage({ locale: 'en-US', viewport, isMobile, hasTouch });
     await page.addInitScript(({ theme, platform, desktopBridge }) => {
       localStorage.setItem('papilot:language', 'en');
@@ -127,6 +127,10 @@ Final page after recompilation.
       { id: 'note-same-page-bottom', key: 'build-1', document: 'main.tex', page: 0, rect: [0.15, 0.42, 0.45, 0.46], rects: [[0.15, 0.42, 0.45, 0.46]], quote: 'Same page mid-lower note', comment: 'Smooth same-page note', createdAt: 2 },
       { id: 'note-far', key: 'build-1', document: 'main.tex', page: 3, rect: [0.15, 0.15, 0.45, 0.2], rects: [[0.15, 0.15, 0.45, 0.2]], quote: 'Discussion content', comment: 'Far page four note', createdAt: 3 },
     ] : [];
+    if (withSuggestion) annotations.push({
+      id: 'suggestion', key: 'build-1', document: 'main.tex', page: 0, rect: [0.68, 0.08, 0.88, 0.12],
+      quote: 'Opening text', comment: 'Clarify the opening.', createdAt: 1, aiReview: { taskId: 'review', agent: 'codex' },
+    });
 
     await page.route('**/api/**', async route => {
       const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -615,6 +619,31 @@ Final page after recompilation.
     await back.tap();
     await expect(pageNumber).toHaveValue('1');
     await expect(forward).toBeEnabled();
+    // Both history arrows must fit alongside the compact layout controls.
+    for (const width of [320, 360, 390, 431, 480]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect.poll(() => toolbar.evaluate(el => el.clientHeight <= 50 && el.scrollWidth <= el.clientWidth)).toBe(true);
+      await expect(back).toBeVisible();
+      await expect(forward).toBeVisible();
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const layout = toolbar.getByRole('button', { name: 'Page layout', exact: true });
+    const layoutMenu = page.getByRole('menu', { name: 'Page layout', exact: true });
+    await layout.press('ArrowDown');
+    await expect(layoutMenu.getByRole('menuitemcheckbox', { name: 'Continuous scrolling' })).toBeChecked();
+    await expect(layoutMenu.getByRole('menuitemcheckbox', { name: 'Drag to edit' })).toBeEnabled();
+    await page.screenshot({ animations: 'disabled', path: 'test-results/pdf-history-layout-menu.png' });
+    await page.keyboard.press('Escape');
+    await expect(layoutMenu).toBeHidden();
+    await expect(layout).toBeFocused();
+    await layout.tap();
+    await layoutMenu.getByRole('menuitemradio', { name: 'Two pages' }).tap();
+    await expect(layoutMenu).toBeHidden();
+    await layout.tap();
+    await expect(layoutMenu.getByRole('menuitemradio', { name: 'Two pages' })).toBeChecked();
+    await layoutMenu.getByRole('menuitemradio', { name: 'Single page' }).tap();
+    await forward.tap();
+    await expect(pageNumber).toHaveValue('2');
   } finally { await mobile.page.close(); }
 
   // 5. R3-1 / R4-3: Fresh viewer delayed Find extraction (never cached yet) -> wait through PDF.js's
@@ -675,6 +704,20 @@ Final page after recompilation.
     assert.ok(metrics.scrollWidth <= metrics.clientWidth + 1, `320px toolbar does not overflow horizontally (${metrics.scrollWidth} > ${metrics.clientWidth})`);
     await page.screenshot({ path: 'test-results/pdf-history-mobile-320-active.png' });
   } finally { await narrow.page.close(); }
+
+  const suggested = await open({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, withSuggestion: true });
+  try {
+    const { page, toolbar, links, back } = suggested;
+    await links.first().tap();
+    await expect(back).toBeEnabled();
+    await back.tap();
+    await expect(suggested.forward).toBeEnabled();
+    await expect(toolbar.locator('.pdf-suggestion-trigger')).toBeHidden();
+    assert.ok(await toolbar.evaluate(el => el.clientHeight <= 50 && el.scrollWidth <= el.clientWidth));
+    await toolbar.getByRole('button', { name: 'Page layout', exact: true }).tap();
+    await page.getByRole('menuitemcheckbox', { name: /AI suggestions/ }).tap();
+    await expect(page.getByRole('dialog').getByText('Clarify the opening.', { exact: true })).toBeVisible();
+  } finally { await suggested.page.close(); }
 
   assert.deepEqual(errors, []);
   console.log('PASS: PDF jump history works across links, same-page & cross-page Find, slow destination race, nearby notes, Contents, page input focus, toolbar buttons, keyboard shortcuts, mouse side buttons, Electron dedup, hovered comparison pane, recompilation coalescing, dark theme, and 390px/320px mobile.');
