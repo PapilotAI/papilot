@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Use **Knowledge base** to keep sources and writing examples for each root document. Import and refresh Zotero attachments, annotations, notes and connected Obsidian vaults. Switching vaults keeps same-path notes and their sharing permissions separate. Search sources, pin passages for a request, or share a source with another paper.
 - Dictate task instructions, follow-ups and PDF notes with a workspace model, supported on-device speech recognition or a cloud provider. Compare models, test and rank microphones, and customize shortcuts directly in **Settings → Voice input**. Dictation removes filler words by default. Cleanup with draft context stays optional. Stop to review the draft, or send while recording. See [Voice input](docs/voice-input.md). ([#565](https://github.com/PapilotAI/papilot/issues/565))
 - Keep the works you read and cite in one **Library** for all your documents. Switch between **Papers** and **Library** at the top of the sidebar. ([Guide](docs/guide/library.md))
   - The library works like Zotero: collections and tags on the left, a sortable list of works with an icon for each type, and the details on the right, where you click a value to change it. Drag works into collections, give tags a color and a number key, and right-click for everything else.

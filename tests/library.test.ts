@@ -2334,6 +2334,99 @@ test('libraryReport shares a single post-check lookup across multiple title-only
   } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('local Zotero annotations, notes, stable attachment ids and WAL snapshots are read without writing Zotero files', async () => {
+  const home = temporary('zotero-notes'), data = path.join(home, 'ZoteroData');
+  fs.mkdirSync(path.join(data, 'storage', 'ATT00001'), { recursive: true });
+  const pdfFile = path.join(data, 'storage', 'ATT00001', 'paper.pdf');
+  fs.writeFileSync(pdfFile, pdf('Bearing paper', 'Friction torque'));
+  const dbFile = path.join(data, 'zotero.sqlite');
+  const db = new DatabaseSync(dbFile);
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE itemTypes(itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+    CREATE TABLE items(itemID INTEGER PRIMARY KEY, itemTypeID INT, libraryID INT, key TEXT);
+    CREATE TABLE fields(fieldID INTEGER PRIMARY KEY, fieldName TEXT);
+    CREATE TABLE itemDataValues(valueID INTEGER PRIMARY KEY, value);
+    CREATE TABLE itemData(itemID INT, fieldID INT, valueID INT);
+    CREATE TABLE baseFieldMappings(itemTypeID INT, baseFieldID INT, fieldID INT);
+    CREATE TABLE itemAttachments(itemID INTEGER PRIMARY KEY, parentItemID INT, linkMode INT, contentType TEXT, path TEXT);
+    CREATE TABLE itemAnnotations(itemID INTEGER PRIMARY KEY, parentItemID INT, type INT, text TEXT, comment TEXT, color TEXT, pageLabel TEXT);
+    CREATE TABLE itemNotes(itemID INTEGER PRIMARY KEY, parentItemID INT, note TEXT, title TEXT);
+    CREATE TABLE deletedItems(itemID INTEGER PRIMARY KEY);
+    INSERT INTO itemTypes VALUES (1, 'journalArticle'), (2, 'attachment'), (3, 'note'), (4, 'annotation');
+    INSERT INTO fields VALUES (1, 'title');
+    INSERT INTO items VALUES (1, 1, 1, 'ITEM0001'), (2, 2, 1, 'ATT00001'), (3, 4, 1, 'ANN00001'), (4, 3, 1, 'NOTE0001'), (5, 4, 1, 'ANN00002');
+    INSERT INTO itemDataValues VALUES (1, 'Rolling Bearing Fatigue');
+    INSERT INTO itemData VALUES (1, 1, 1);
+    INSERT INTO itemAttachments VALUES (2, 1, 1, 'application/pdf', 'storage:paper.pdf');
+    INSERT INTO itemAnnotations VALUES (3, 2, 0, 'Friction torque matters', 'Key claim', '#ffd400', '4'), (5, 1, 0, 'Deleted highlight', '', '', '9');
+    INSERT INTO itemNotes VALUES (4, 1, '<p>Remember <strong>this</strong></p>', 'Reading note');
+    INSERT INTO deletedItems VALUES (5);`);
+  const location = { dataDir: data, base: null };
+  try {
+    const items = readZotero(location, undefined, undefined, true);
+    assert.equal(items.length, 1);
+    assert.deepEqual(items[0].attachments?.map(a => [a.key, a.libraryID, a.itemKey]), [['ATT00001', 1, 'ITEM0001']]);
+    assert.deepEqual(items[0].annotations?.map(a => [a.text, a.comment, a.page, a.color]), [['Friction torque matters', 'Key claim', '4', 'yellow']]);
+    assert.deepEqual(items[0].notes?.map(n => [n.title, n.html]), [['Reading note', '<p>Remember <strong>this</strong></p>']]);
+    db.exec("UPDATE itemAnnotations SET text = 'Friction torque updated' WHERE itemID = 3");
+    const library = new Library(temporary('library-notes'), { snapshots, findZotero: () => location, fetch: async () => { throw new Error('offline'); } });
+    try {
+      const choices = library.knowledgeItems();
+      assert.deepEqual(choices.map(choice => [choice.format, choice.externalId]).sort(), [['notes', 'local:1/ITEM0001/notes'], ['pdf', 'local:1/ITEM0001/ATT00001']].sort());
+      const notes = choices.find(choice => choice.format === 'notes')!;
+      const source = await library.knowledgeZoteroSource(notes.id);
+      assert.equal(source.format, 'notes');
+      assert.equal(source.annotations?.[0].text, 'Friction torque updated');
+      const state = await library.knowledgeZoteroStates(['local:1/ITEM0001/notes', 'local:1/ITEM0001/ATT00001']);
+      assert.equal(state.length, 2);
+      assert.ok(state.every(entry => entry.fingerprint.length > 8));
+      const pdfChoice = choices.find(choice => choice.format === 'pdf')!;
+      const pdfSource = await library.knowledgeZoteroSource(pdfChoice.id);
+      assert.equal(pdfSource.file, pdfFile);
+      assert.match(pdfSource.fingerprint, /^pdf:/);
+    } finally { library.stop(); }
+    assert.ok(fs.readFileSync(pdfFile).subarray(0, 5).toString() === '%PDF-');
+  } finally { db.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a temporarily unreadable Zotero profile does not break settings or confirm removals', async () => {
+  const dir = temporary('library-unreadable-profile');
+  const dataDir = path.join(dir, 'profile');
+  fs.mkdirSync(dataDir);
+  fs.writeFileSync(path.join(dataDir, 'zotero.sqlite'), 'short header');
+  const library = new Library(dir, {
+    snapshots, lookup, findZotero: () => ({ dataDir, base: null }),
+    localApi: async () => { throw new Error('Desktop unavailable'); },
+  });
+  try {
+    const settings = await library.zoteroSettings();
+    assert.equal(settings.local.state, 'unreadable');
+    assert.deepEqual(library.knowledgeItems(), []);
+    assert.equal(library.canConfirmLocalRemoval('local:1/ITEM0001/notes'), false);
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cloud Zotero writing-library sources use stable attachment ids and detect md5 updates', async () => {
+  const dir = temporary('library-cloud-sources'), api = zoteroApi('GOODKEY123');
+  const library = new Library(dir, { snapshots, lookup, fetch: api.fetch, findZotero: () => null, sleep: async () => {} });
+  try {
+    await library.connectZotero('GOODKEY123');
+    await library.idle();
+    const choices = library.knowledgeItems();
+    const pdf = choices.find(choice => choice.externalId === 'web:users/7/ITEM0001/ATT00001');
+    assert.ok(pdf);
+    const [state] = await library.knowledgeZoteroStates([pdf.externalId]);
+    assert.equal(state.fingerprint, 'md5:' + md5(wadler('1')));
+    const item = api.libraries['users/7'].items.find((entry: any) => entry.key === 'ATT00001')!;
+    item.md5 = md5(wadler('2')); item.version = 11;
+    api.libraries['users/7'].version = 11;
+    await library.refreshZoteroAccount();
+    const [updated] = await library.knowledgeZoteroStates([pdf.externalId]);
+    assert.equal(updated.fingerprint, 'md5:' + md5(wadler('2')));
+    assert.equal(library.knowledgeItems().find(choice => choice.externalId === pdf.externalId)?.id, pdf.id);
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a rejected PDF on the retired work cannot hide the PDF the author chose to keep', async t => {
   const dir = temporary('merge');
   const library = new Library(dir, { findZotero: () => null, snapshots });

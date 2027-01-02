@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { zoteroRecord, type Creator, type ZoteroItem, type ZoteroLibrary } from './zotero.ts';
+import { itemFacts, zoteroRecord, type Creator, type ZoteroItem, type ZoteroLibrary } from './zotero.ts';
 
 // The author's Zotero account, for a computer Zotero is not installed on:
 // the items of the libraries an API key can read and the PDFs Zotero stores
@@ -73,6 +73,16 @@ export async function checkKey(key: string, get: Get): Promise<Account> {
   const groups = Object.values(body.access?.groups ?? {}).some(group => group.library);
   if (!body.access?.user?.library && !groups) throw Object.assign(new Error('This key cannot read any library. Create one with library access.'), { statusCode: 400 });
   return { key, userID: body.userID, username: body.username || body.displayName || String(body.userID), savedAt: Date.now() };
+}
+
+// Fields a type names differently stand for the title and the number, as
+// Zotero's base fields do.
+export function apiItemFacts(data: Record<string, unknown>) {
+  return itemFacts({
+    title: text(data.title) ?? text(data.caseName) ?? text(data.nameOfAct) ?? text(data.subject),
+    DOI: text(data.DOI), date: text(data.date), url: text(data.url), extra: text(data.extra),
+    citationKey: text(data.citationKey), archiveID: text(data.archiveID), number: text(data.number) ?? text(data.reportNumber),
+  });
 }
 
 function removeItem(library: WebLibrary, key: string) {
@@ -256,7 +266,11 @@ export function webItems(cache: WebCache | null): ZoteroItem[] {
     for (const [key, file] of Object.entries(library.files)) if (file.md5) files.set(file.parent, [...files.get(file.parent) ?? [], { key, name: file.name, md5: file.md5 }]);
     for (const [key, item] of Object.entries(library.items)) {
       const stored = files.get(key);
-      if (stored) items.push({ key, library: library.prefix, ...item, pdfs: [], remote: stored.map(file => ({ url: `${API}/${library.prefix}/items/${file.key}/file`, name: file.name, md5: file.md5 })) });
+      if (stored) {
+        const remote = stored.map(file => ({ url: `${API}/${library.prefix}/items/${file.key}/file`, name: file.name, md5: file.md5 }));
+        items.push({ key, library: library.prefix, ...item, pdfs: [], remote,
+          attachments: stored.map((file, index) => ({ key: file.key, libraryID: 0, itemKey: `${library.prefix}/${key}`, remote: remote[index], name: file.name })) });
+      }
     }
   }
   return items;

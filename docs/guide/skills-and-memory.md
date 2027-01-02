@@ -1,3 +1,5 @@
+For paper-specific literature and style guidance, see [Writing libraries](writing-libraries.md).
+
 ## Reusable skills
 
 Type `/` at the start of a prompt, after a space or after full-width punctuation (or open the **+** menu beside the composer) to apply a reusable instruction set instead of retyping the same review rubric every time. You can add optional scope text after a skill, such as `Section 3 only` or `keep within 8 pages`.

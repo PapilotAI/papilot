@@ -373,6 +373,9 @@ jobs:
       - name: repository-files
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-repository-files.mjs
+      - name: knowledge
+        if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
+        run: node --import tsx scripts/check-knowledge.mjs
       - name: task-source
         if: ${{ steps.build.outcome == 'success' && !cancelled() && matrix.shard == 1 }}
         run: node --import tsx scripts/check-task-source.mjs

@@ -707,6 +707,8 @@ export class Workspace extends EventEmitter {
   resolveReviewPdf?: (task: Task, snapshot: ReviewSnapshot) => Promise<string | undefined>;
   /** The manuscript pages where lines of a paper file print; app.ts connects the manuscript builds. */
   paperTools?: PaperToolCall;
+  knowledgeContext?: (task: Task, request: string) => string;
+  knowledgeSearch?: (task: Task, args: { kind: 'domain' | 'style'; query: string; source?: string; limit?: number }) => Promise<unknown>;
   private toolBridge = new AgentToolBridge(PAPER_TOOLS);
   sourcePages: (task: Task, file: string, lines: number[]) => Promise<number[] | null> = async () => null;
   /** The paper's latest build in Papilot's preview, which Papilot Writer maps the paper from until it compiles the paper itself. */
@@ -2685,7 +2687,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     }
     if (this.paperTools && task.mode !== 'review' && runAgent === 'cursor' && effectivePermissions !== 'full') paperInstructions = '\n\nThe current Cursor sandbox blocks local network tools, so annotation operations are unavailable in this turn. Explain this limitation if asked to save annotations; never claim to have saved them.';
     const linkInstructions = run.noteLinksRequested && task.mode !== 'review' && !isCollabV2 && !isLegacyCollab && !isManualAgent(runAgent) ? '\n\n' + noteLinksInstructions() : '';
-    const input = [{ type: 'text', text: prompt + linkInstructions + paperInstructions + (isLegacyCollab ? '\n\nWorkflow annotation ledger (use these IDs in delegation and audit):\n' + JSON.stringify(this.workflowNotesFor(task, run)) : '') }, ...(run.attachments || []).filter(file => file.mime.startsWith('image/')).map(file => ({ type: 'localImage', path: this.attachments.path(file) }))];
+    // Keep retrieved material out of author feedback, the saved prompt and handoff history.
+    const knowledge = !aiReview && !run.requestKey.startsWith('build-fix-') && !run.requestKey.startsWith('merge-review-')
+      ? this.knowledgeContext?.(task, run.displayText ?? '') ?? '' : '';
+    const input = [{ type: 'text', text: prompt + knowledge + linkInstructions + paperInstructions + (isLegacyCollab ? '\n\nWorkflow annotation ledger (use these IDs in delegation and audit):\n' + JSON.stringify(this.workflowNotesFor(task, run)) : '') }, ...(run.attachments || []).filter(file => file.mime.startsWith('image/')).map(file => ({ type: 'localImage', path: this.attachments.path(file) }))];
     const attachmentPaths = runAgent === 'antigravity' && run.attachments?.length ? run.attachments.map(file => this.attachments.path(file)) : undefined;
     let result: any;
     run = { ...run, model: activeModel, ...(pendingSync ? { deliveredSyncId: pendingSync.id } : {}) };

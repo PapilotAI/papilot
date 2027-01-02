@@ -30,6 +30,7 @@ import { ExperimentSettings } from './experiment-settings.tsx';
 import { UpdateSettings, type UpdateApi } from './update-notice.tsx';
 import { SkillLibraryPanel, type SkillLibraryControls, type SkillLibraryOptions } from './skill-library.tsx';
 import { MemorySettings, type MemorySettingsOptions } from './memory-settings.tsx';
+import { KnowledgeSettings, type KnowledgeSettingsOptions } from './knowledge-settings.tsx';
 import type { CollaborationSettingsProps } from './collaboration-settings.tsx';
 import type { ChatgptProSettingsProps } from './chatgpt-pro-settings.tsx';
 import { ModelDefaultSettings, type ModelDefaultSettingsProps } from './model-default-settings.tsx';
@@ -42,14 +43,14 @@ import { useConnectAuth } from './connect/provider.tsx';
 import { initialsFor } from './host-account-menu.tsx';
 import type { ConnectState, HostChrome, OverleafState } from '../shared.ts';
 
-export type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'review' | 'quickNotes' | 'voice' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'overleaf' | 'library' | 'experiments';
+export type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'review' | 'quickNotes' | 'voice' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'overleaf' | 'library' | 'experiments' | 'knowledge';
 export type SettingsInitialPage = SettingsPage | 'git-conflicts' | 'updates';
 type SettingsEntry = { page: SettingsPage; label: string; icon: string; keywords?: string };
 
 // Shared with the review page's bibliography checks.
 const REFERENCE_CHECKS = 'papilot:review:references';
 
-export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppearance, themesApi, onClose, onOpenSetupGuide, diagnostics, requirements, skills, activity, updates, modelDefaults, workflow, chatgptPro, overleaf, zotero, connect, commitWriter, conflictWriter, refreshUsage, memory, host, singleAgent = false, initialPage = 'general', initialPageSeq = 0 }: AppearanceSettingsProps & { onClose: () => void; onOpenSetupGuide?: () => void; diagnostics?: DiagnosticsSettingsProps; requirements?: { state: RequirementsState; online: boolean } & GitRequirementActions; skills?: SkillLibraryOptions; activity?: LoadActivity; memory?: MemorySettingsOptions; updates?: UpdateApi; modelDefaults: ModelDefaultSettingsProps; commitWriter?: CommitMessageChoice; conflictWriter: CommitMessageChoice; refreshUsage?: RefreshUsage; workflow?: CollaborationSettingsProps; chatgptPro?: ChatgptProSettingsProps; overleaf?: { api: UpdateApi; state: OverleafState | undefined }; zotero?: ZoteroApi; connect?: { state: ConnectState; api: ConnectApi; onChanged: () => Promise<void> }; host?: HostChrome; singleAgent?: boolean; initialPage?: SettingsInitialPage; initialPageSeq?: number }) {
+export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppearance, themesApi, onClose, onOpenSetupGuide, diagnostics, requirements, skills, activity, updates, modelDefaults, workflow, chatgptPro, overleaf, zotero, connect, commitWriter, conflictWriter, refreshUsage, memory, knowledge, host, singleAgent = false, initialPage = 'general', initialPageSeq = 0 }: AppearanceSettingsProps & { onClose: () => void; onOpenSetupGuide?: () => void; diagnostics?: DiagnosticsSettingsProps; requirements?: { state: RequirementsState; online: boolean } & GitRequirementActions; skills?: SkillLibraryOptions; activity?: LoadActivity; memory?: MemorySettingsOptions; knowledge?: KnowledgeSettingsOptions; updates?: UpdateApi; modelDefaults: ModelDefaultSettingsProps; commitWriter?: CommitMessageChoice; conflictWriter: CommitMessageChoice; refreshUsage?: RefreshUsage; workflow?: CollaborationSettingsProps; chatgptPro?: ChatgptProSettingsProps; overleaf?: { api: UpdateApi; state: OverleafState | undefined }; zotero?: ZoteroApi; connect?: { state: ConnectState; api: ConnectApi; onChanged: () => Promise<void> }; host?: HostChrome; singleAgent?: boolean; initialPage?: SettingsInitialPage; initialPageSeq?: number }) {
   const hosted = Boolean(host);
   const dialog = useRef<HTMLDialogElement>(null);
   const skillControls = useRef<SkillLibraryControls>(null);
@@ -146,6 +147,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
       { page: 'quickNotes', label: t('Quick notes'), icon: 'toolMagic', keywords: `${t('Magic pen')} ${t('Polish')} ${t('Shorten')} ${t('Runt')} ${t('Connect')} ${t('Verify')}` },
       ...(skills ? [{ page: 'skills' as const, label: t('Skills'), icon: 'spark' }] : []),
       ...(memory ? [{ page: 'memory' as const, label: t('Memory'), icon: 'brain', keywords: `${t('Learn from reviews')} ${t('Writing memory')} ${t('Shared with coauthors')}` }] : []),
+      ...(knowledge ? [{ page: 'knowledge' as const, label: t('Token budget settings'), icon: 'database', keywords: `${t('Token budget')} ${t('Polish / translation budget')} ${t('Other tasks budget')} ${t('Domain knowledge budget')} ${t('Writing style budget')}` }] : []),
     ] },
     { label: hosted ? t('Tools') : t('Runtime'), entries: [
       { page: 'git', label: 'Git', icon: 'git', keywords: `${t('Version history')} ${t('Show advanced Git features')} ${t('Commit message language')}${hosted && singleAgent ? '' : ` ${t('Commit-message agent')} ${t('Conflict-resolution agent')}`}` },
@@ -367,6 +369,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
         {resolvedPage === 'skills' && skills && <SkillLibraryPanel {...skills} controls={skillControls} onClose={onClose}/>}
         {resolvedPage === 'statistics' && showStatisticsPage && activity && <ActivitySettings load={activity} initialProjectId={skills?.project?.id || diagnostics?.project?.id}/>}
         {resolvedPage === 'memory' && memory && <MemorySettings {...memory} hosted={hosted}/>}
+        {resolvedPage === 'knowledge' && knowledge && <KnowledgeSettings {...knowledge}/>}
         </div>
       </div>
     </section>

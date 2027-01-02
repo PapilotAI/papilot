@@ -10,6 +10,9 @@ import { readDatabase, zoteroStamp } from './zotero-sqlite.ts';
 // a citation key field, and older libraries pin keys in Extra.
 
 export interface ZoteroItem {
+  searchTerms?: string[];
+  libraryID?: number;
+  groupID?: number;
   key: string;
   library?: string;
   citationKeys: string[];
@@ -21,7 +24,20 @@ export interface ZoteroItem {
   pdfs: string[];
   /** PDFs in Zotero's online storage, for an item synced from the account. */
   remote?: RemoteFile[];
+  /** Stable identities of the attached PDFs, local or online. */
+  attachments?: ZoteroAttachment[];
+  /** Still in the library, but unavailable on disk (e.g. an offline volume). */
+  unavailablePdfs?: string[];
+  /** The user's highlights and comments, read from a local Zotero library. */
+  annotations?: ZoteroNoteAnnotation[];
+  /** The item's notes as stored by Zotero. */
+  notes?: ZoteroNote[];
 }
+export interface ZoteroAttachment { key: string; libraryID: number; itemKey: string; file?: string; remote?: RemoteFile; name?: string }
+export interface ZoteroNoteAnnotation { key: string; type: string; text: string; comment: string; page: string | null; color: string | null }
+export interface ZoteroNote { key: string; title: string; html: string }
+
+
 /** A PDF Zotero stores online: its web API address, its file name and the
  * MD5 of its content, which changes when the file is replaced. */
 export interface RemoteFile { url: string; name: string; md5: string }
@@ -148,8 +164,88 @@ function rows<T>(db: Database, sql: string): T[] {
   return JSON.parse(db.selectValue(sql) as string);
 }
 
+function pickerRows(db: Database, sql: string) {
+  return db.exec({ sql, rowMode: 'object', returnValue: 'resultRows' }) as Record<string, unknown>[];
+}
+
+function tableColumns(db: Database, table: string): Set<string> {
+  try { return new Set((pickerRows(db, `PRAGMA table_info(${table})`) as { name: string }[]).map(row => row.name)); }
+  catch { return new Set(); }
+}
+const cleanText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+
+export function annotationColor(value: unknown) {
+  const colors: Record<string, string> = { '#ffd400': 'yellow', '#2ea8e5': 'blue', '#5fb236': 'green', '#ff6666': 'red', '#a28ae5': 'purple', '#e56eee': 'magenta', '#f19837': 'orange', '#aaaaaa': 'gray' };
+  const color = cleanText(value).toLowerCase();
+  return colors[color] ?? (color || null);
+}
+
+/** The annotations attached below an item or one of its attachments, grouped
+ * under their regular item. Annotation shapes differ slightly by Zotero
+ * version, so available columns are selected dynamically. */
+function readAnnotations(db: Database, items: Map<number, ZoteroItem>, parents: Map<number, number>, deleted: Set<number>) {
+  const columns = tableColumns(db, 'itemAnnotations');
+  if (!columns.size || !columns.has('itemID') || !columns.has('parentItemID')) return;
+  const pick = (name: string) => columns.has(name) ? name : 'NULL';
+  let rows: Record<string, unknown>[];
+  try {
+    rows = pickerRows(db, `SELECT i.itemID AS itemID, i.parentItemID AS parentItemID, ${pick('type')} AS type,
+      ${pick('text')} AS text, ${pick('comment')} AS comment, ${pick('color')} AS color, ${pick('pageLabel')} AS pageLabel,
+      ${pick('position')} AS position, ${pick('annotationPosition')} AS annotationPosition, ${pick('sortIndex')} AS sortIndex,
+      ${pick('key')} AS key
+      FROM itemAnnotations i`) as Record<string, unknown>[];
+  } catch { return; }
+  const top = (id: number) => {
+    let current = id;
+    for (let depth = 0; depth < 10 && !items.has(current) && parents.has(current); depth++) current = parents.get(current)!;
+    return items.get(current);
+  };
+  for (const row of rows) {
+    const item = top(Number(row.parentItemID));
+    if (!item || deleted.has(Number(row.itemID))) continue;
+    const text = cleanText(row.text), comment = cleanText(row.comment);
+    if (!text && !comment) continue;
+    let page = cleanText(row.pageLabel) || null;
+    if (!page) {
+      for (const position of [row.position, row.annotationPosition]) {
+        if (typeof position !== 'string') continue;
+        try { const parsed = JSON.parse(position) as { pageIndex?: number }; if (typeof parsed.pageIndex === 'number') page = String(parsed.pageIndex + 1); } catch { /* ignore */ }
+        if (page) break;
+      }
+    }
+    (item.annotations ??= []).push({
+      key: cleanText(row.key) || String(row.itemID), type: cleanText(row.type),
+      text, comment, page, color: annotationColor(row.color),
+    });
+  }
+}
+
+/** The notes attached below an item or one of its attachments. */
+function readNotes(db: Database, items: Map<number, ZoteroItem>, parents: Map<number, number>, deleted: Set<number>) {
+  const columns = tableColumns(db, 'itemNotes');
+  if (!columns.size || !columns.has('itemID') || !columns.has('parentItemID') || !columns.has('note')) return;
+  const pick = (name: string) => columns.has(name) ? name : 'NULL';
+  let rows: Record<string, unknown>[];
+  try {
+    rows = pickerRows(db, `SELECT n.itemID AS itemID, n.parentItemID AS parentItemID, n.note AS note,
+      ${pick('title')} AS title, ${pick('key')} AS key FROM itemNotes n`) as Record<string, unknown>[];
+  } catch { return; }
+  const top = (id: number) => {
+    let current = id;
+    for (let depth = 0; depth < 10 && !items.has(current) && parents.has(current); depth++) current = parents.get(current)!;
+    return items.get(current);
+  };
+  for (const row of rows) {
+    const item = top(Number(row.parentItemID));
+    if (!item || deleted.has(Number(row.itemID))) continue;
+    const html = cleanText(row.note);
+    if (!html) continue;
+    (item.notes ??= []).push({ key: cleanText(row.key) || String(row.itemID), title: cleanText(row.title), html });
+  }
+}
+
 /** Every regular item with its keys, identifiers and existing PDFs. */
-export function readZotero(location: { dataDir: string; base: string | null }, stamp = zoteroStamp(location), catalog?: ZoteroLibrary[]): ZoteroItem[] {
+export function readZotero(location: { dataDir: string; base: string | null }, stamp = zoteroStamp(location), catalog?: ZoteroLibrary[], picker = false): ZoteroItem[] {
   const result = readDatabase(path.join(location.dataDir, 'zotero.sqlite'), db => {
     const libraries = catalog && readLibraries(db);
     const items = new Map<number, ZoteroItem & { libraryID: number; fields: Record<string, string>; type: string }>();
@@ -185,7 +281,41 @@ export function readZotero(location: { dataDir: string; base: string | null }, s
       const library = libraries?.get(item.libraryID);
       if (library?.unreadable?.[item.key]) library.unreadable[row.key] = true;
       if (library && !library.unreadable?.[row.key]) library.files[row.key] = { parent: item.key, name: path.basename(file || row.file), file };
-      if (file && fs.existsSync(file)) item.pdfs.push(file);
+      if (file && fs.existsSync(file)) {
+        item.pdfs.push(file);
+        if (picker) (item.attachments ??= []).push({ key: row.key, libraryID: item.libraryID, itemKey: item.key, file, name: path.basename(file) });
+      } else if (picker) (item.unavailablePdfs ??= []).push(row.key);
+    }
+    if (picker) {
+      const parents = new Map<number, number>();
+      try {
+        for (const row of pickerRows(db, 'SELECT itemID, parentItemID FROM itemAttachments WHERE parentItemID IS NOT NULL') as { itemID: number; parentItemID: number }[]) parents.set(Number(row.itemID), Number(row.parentItemID));
+      } catch { /* Minimal test or older schema. */ }
+      const deleted = new Set<number>();
+      try { for (const row of pickerRows(db, 'SELECT itemID FROM deletedItems') as { itemID: number }[]) deleted.add(Number(row.itemID)); } catch { /* ignore */ }
+      // The API addresses a group by groupID. Existing imports use the
+      // profile's internal libraryID, which can be a different number.
+      const groupColumns = tableColumns(db, 'groups');
+      if (groupColumns.has('libraryID') && groupColumns.has('groupID')) {
+        const groups = new Map((pickerRows(db, 'SELECT libraryID, groupID FROM groups') as { libraryID: number; groupID: number }[]).map(row => [row.libraryID, row.groupID]));
+        for (const item of items.values()) {
+          const groupID = groups.get(item.libraryID);
+          if (groupID) item.groupID = groupID;
+        }
+      }
+      // Optional metadata tables vary by Zotero version. Keep usable attachments if one is absent.
+      for (const sql of [
+        'SELECT i.itemID id, c.firstName || char(32) || c.lastName term FROM itemCreators i JOIN creators c USING(creatorID)',
+        'SELECT i.itemID id,t.name term FROM itemTags i JOIN tags t USING(tagID)',
+        'SELECT i.itemID id,c.collectionName term FROM collectionItems i JOIN collections c USING(collectionID)'
+      ]) try {
+        for (const r of pickerRows(db, sql)) {
+          const item = items.get(Number(r.id));
+          if (item && r.term) (item.searchTerms ??= []).push(String(r.term));
+        }
+      } catch { /* Older or reduced metadata schema. */ }
+      try { readAnnotations(db, items, parents, deleted); } catch { /* Older or reduced metadata schema. */ }
+      try { readNotes(db, items, parents, deleted); } catch { /* Older or reduced metadata schema. */ }
     }
     const betterBibtex = path.join(location.dataDir, 'better-bibtex.sqlite');
     if (fs.statSync(betterBibtex, { throwIfNoEntry: false })) {
@@ -204,7 +334,7 @@ export function readZotero(location: { dataDir: string; base: string | null }, s
       readDetails(db, libraries, items);
       catalog!.push(...libraries.values());
     }
-    return [...items.values()].map(({ libraryID: _library, type: _type, fields: _fields, ...item }) => ({ ...item, citationKeys: [...new Set(item.citationKeys)] }));
+    return [...items.values()].map(({ libraryID: _library, type: _type, fields: _fields, ...item }) => ({ ...item, ...(picker ? { libraryID: _library } : {}), citationKeys: [...new Set(item.citationKeys)] }));
   });
   if (stamp !== zoteroStamp(location)) throw new Error('Zotero changed during read');
   return result;

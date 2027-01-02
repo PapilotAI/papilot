@@ -57,6 +57,7 @@ import { findSkill, listedSkill, loadSkills } from './skills.ts';
 import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
+import { registerKnowledge } from './knowledge/routes.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { registerVoice } from './voice/routes.ts';
 import { registerThemeRoutes } from './themes.ts';
@@ -260,6 +261,7 @@ export interface AppOptions {
   gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
   overleaf?: OverleafService;
   library?: Library;
+  obsidianCommand?: import('./knowledge/obsidian.ts').ObsidianCommand;
   referenceChecker?: ReferenceCheckerLike;
   singlePaper?: boolean;
   hostChrome?: HostChromeConfig | null;
@@ -401,7 +403,12 @@ export async function buildApp(options: AppOptions) {
     citations: async projectId => (await citations(store.project(projectId).path, papers())).sentences,
     record: (projectId, record, taskId) => recordFinding(store.project(projectId).path, record, papers(), taskId),
   };
-  const paperTools = new PaperTools(store, manuscripts, id => workspace.annotationSending(id), paperLibraryAccess, { memory: () => workspace.memory, changed: projectId => refreshManuscript(projectId) });
+  const paperTools = new PaperTools(store, manuscripts, id => workspace.annotationSending(id), paperLibraryAccess, { memory: () => workspace.memory, changed: projectId => refreshManuscript(projectId) }, {
+    search: (task, args) => {
+      if (!workspace.knowledgeSearch) throw agentToolError('Writing libraries are unavailable.');
+      return workspace.knowledgeSearch(task, args);
+    },
+  });
   workspace.paperTools = paperTools.call;
   // Default 4 MiB cap protects buffered JSON routes from unbounded RAM growth;
   // larger JSON endpoints set explicit per-route limits and file uploads stream.
@@ -494,6 +501,7 @@ export async function buildApp(options: AppOptions) {
   const skillLibrary = new SkillLibrary();
   registerSkillRoutes(app, store, skillLibrary);
   registerMemoryRoutes(app, store, () => workspace.memory, refreshManuscript);
+  const moveKnowledge = registerKnowledge(app, options, papers, request => !isRemoteProxiedRequest(request) && isLocalRequest(request.headers, listener.port));
   registerAiReviewRoutes(app, store, manuscripts);
   registerThemeRoutes(app);
   if (!options.hostChrome) registerVoice(app, workspace, request => isLocalRequest(request.headers, listener.port) && !isRemoteProxiedRequest(request));
@@ -2004,7 +2012,7 @@ export async function buildApp(options: AppOptions) {
     papers().setZoteroDir(dataDir);
     return papers().zoteroSettings();
   });
-  app.post('/api/library/zotero/use', request => {
+  app.post('/api/library/zotero/use', async request => {
     const use = (request.body as { use?: unknown } | null)?.use;
     if (typeof use !== 'boolean') throw Object.assign(new Error('Choose whether to use PDFs from Zotero.'), { statusCode: 400 });
     papers().setUseZotero(use);
@@ -2381,6 +2389,7 @@ export async function buildApp(options: AppOptions) {
     const current = store.project(request.params.id), b = (request.body || {}) as { from?: unknown; to?: unknown };
     return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
       const renamed = await renameRepositoryEntry(current.path, b.from, b.to);
+      moveKnowledge(current.id,renamed.from,renamed.to);
       refreshManuscript(current.id);
       return { ...renamed, ...(await listProjectFiles(current.id)) };
     }));
@@ -2389,6 +2398,7 @@ export async function buildApp(options: AppOptions) {
     const current = store.project(request.params.id), b = (request.body || {}) as { path?: unknown };
     return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
       const removed = await deleteRepositoryEntry(current.path, b.path);
+      moveKnowledge(current.id,removed);
       refreshManuscript(current.id);
       return { path: removed, ...(await listProjectFiles(current.id)) };
     }));

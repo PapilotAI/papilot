@@ -211,7 +211,7 @@ try {
   await expect(page.locator(figure('Longest streak'))).toHaveText(/^\d+$/);
   // Cards show the rest directly: no collapsed rows, no daily table.
   await expect(page.locator('.activity-card')).toHaveCount(4);
-  await expect(page.locator('details, .activity-table')).toHaveCount(0);
+  await expect(page.locator('.activity-settings').locator('details, .activity-table')).toHaveCount(0);
   const rate = Math.round((all.totals.accepted / (all.totals.accepted + all.totals.rejected)) * 100);
   await expect(page.locator('.activity-ring-chart strong')).toHaveText(`${rate}%`);
   await expect(page.locator('.activity-legend-row:has(dt:text-is("Annotations")) dd')).toHaveText(number(all.totals.annotationsCreated));

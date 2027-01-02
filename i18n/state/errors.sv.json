@@ -1024,6 +1024,11 @@
     "textHash": "5f9c558bbeb33d04b8fdc4253e8eccfc34b4a3c25232bb92d07f9bfc2c6d7f65",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "Manage knowledge on the local computer.": {
+    "revision": "f4484fd2d40b87c016ea54ae8292daed8567d5045c3c422ae34ed8ad10bc21ba",
+    "textHash": "5f2bf5bb10f4dc38c8d1bfc37158508b7fb0e5bfbd0477fa287d3eaedfde88c2",
+    "model": "manual"
+  },
   "Manage this suggestion in its AI review task, or copy it to the manuscript first.": {
     "revision": "41bd4569b3c587d0af2b5fb3dc3ed2604f30469a71cbb91dafb49a55d8634bcc",
     "textHash": "6ab25d7b12b4b7ac4c8e7e7d22de69d900e4ec13bdab41c21e563e19894df468",
@@ -1038,6 +1043,11 @@
     "revision": "79273a52cb0a7e88611e7a25a35254b6c901b7af9e8e2a8eaf8c33b390cb9106",
     "textHash": "bf933ff281d392a5edcabb3de17079c939145e317337b6119de32021b3c79e60",
     "model": "gemini-4-argon-medium"
+  },
+  "Missing Word document.": {
+    "revision": "f8ff635f96c9aad2197ba10b4e983bcf3feec9bd0b67529cb62846c9dec9bc61",
+    "textHash": "a66efc9ee57283af279ab84c53472bb66c5d6f3c08f5113a64f3b7d0d1c2d3ac",
+    "model": "manual"
   },
   "Missing Zotero item key": {
     "revision": "339a06dd20c298c0398a898dd323e699166e1965b95f5b48de400c20815d44d4",
@@ -1259,6 +1269,11 @@
     "textHash": "799927d8a0aa9c20f9b00e4ea03be375524b3cb5c3b95b250d0a7c6c2ceb174e",
     "model": "gemini-4-argon-medium"
   },
+  "PDF unavailable.": {
+    "revision": "dbf09ba4e3604843cf485ae1f3c2ec2313006bda4a1f524912a1254107357160",
+    "textHash": "96159d912b296498d5a1c97f28fd5beed57a1b7fa54837cd79eafaeba4441c65",
+    "model": "manual"
+  },
   "Paper name is too long.": {
     "revision": "2b60fffecd8b76562c3fe20da19374dff58db1f71cd35bb69b5339c3054432a1",
     "textHash": "29a5abb0f6d8b61f1858a781dff55b7bf90ce5bcd7ba747134e5e4456fb69c4a",
@@ -1412,6 +1427,11 @@
     "revision": "244263965a14da66af810f0a5a2bdef55259e019f19fee2d62b95ef694ed9bf3",
     "textHash": "0e612a8fad42f9a962d26791cfa23f754f66b9193742c928a3c636b716863d14",
     "model": "codex"
+  },
+  "Refresh Zotero.": {
+    "revision": "e0e22e46536e532e17b7fabe766a76d4f953022c7295273fc8f3949fa99fb013",
+    "textHash": "7364cb67dc92ee63991e4e775509793a4be2464fea725d0e69b50e7fdb4ca917",
+    "model": "manual"
   },
   "Relay returned an invalid link response.": {
     "revision": "274f58386180923a4d64ef5ef9c5e89d89973cd201b9a63963e79e18c0557873",
@@ -2975,6 +2995,11 @@
     "revision": "7675234d8fa38cbea45f84019ccbd20f1b11c33bc006c35fb780c64824047497",
     "textHash": "a9853da896598a53ea9691dff9716c2f520fe94923b59b4fb5105238fcb5bac0",
     "model": "gemini-4-argon-medium"
+  },
+  "Word XML exceeds 32 MB.": {
+    "revision": "4940d5dd9cd5fd51f7d0918d7c885e4fdfa1183412ace9db4b9b8cd814569c19",
+    "textHash": "3ac3b1266298473097b16952308b5272474ca01e9365e9c13f517a6a3aea9185",
+    "model": "manual"
   },
   "Worker did not return a valid JSON patch.": {
     "revision": "c2eee1dbaaf112195e0112aefbe194ce4cb6bd7bcbce545433e449fd048df466",

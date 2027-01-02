@@ -283,6 +283,24 @@
       }
     },
     {
+      "slug": "writing-libraries",
+      "group": "agents",
+      "locales": {
+        "en": {
+          "title": "Writing Libraries",
+          "shortTitle": "Writing libraries",
+          "summary": "Choose reference materials and writing guidance for each manuscript.",
+          "description": "Import sources from local files, Zotero or Obsidian, control which passages reach the model and share sources between papers."
+        },
+        "zh-CN": {
+          "title": "学术知识库",
+          "shortTitle": "学术知识库",
+          "summary": "为每篇论文选择参考资料和写作风格。",
+          "description": "从本地文件、Zotero 或 Obsidian 导入资料，选择发送给模型的段落，并在多篇论文间共享资料。"
+        }
+      }
+    },
+    {
       "slug": "skills-and-memory",
       "group": "agents",
       "locales": {

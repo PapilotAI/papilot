@@ -14,9 +14,10 @@ import { ReadingNotes } from './library-notes.ts';
 import { LibrarySearch } from './library-search.ts';
 import { extractor, validText } from './library-text.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
-import { findZotero, localSnapshot, type LocalZotero, type RemoteFile, type ZoteroItem } from './zotero.ts';
+import { findZotero, readZotero, type ZoteroNoteAnnotation as ZoteroAnnotation, type ZoteroNote, localSnapshot, type LocalZotero, type RemoteFile, type ZoteroItem } from './zotero.ts';
 import { attachmentStamp, ZoteroImport, type Attachment } from './zotero-import.ts';
 import { zoteroStamp } from './zotero-sqlite.ts';
+import { readZoteroLocalApi, type LocalGet } from './zotero-local.ts';
 import { AccountStore, API, API_HOST, checkKey, syncAccount, webCounts, webItems, type Account, type Get, type SyncProblem, type WebCache } from './zotero-web.ts';
 import { checkOpenAlexKey, fetchOpenAlexBudget, OPENALEX_API, OPENALEX_API_HOST, OPENALEX_CONTENT, OPENALEX_CONTENT_HOST, OpenAlexStore, openalexWorkId, type OpenAlexAccount, type OpenAlexGet, type OpenAlexProblem } from './openalex.ts';
 import type { LibraryEntry, LibraryPdf, LibrarySource, OpenAlexBudget, OpenAlexStatus, ReferenceCheck, ZoteroStatus } from '../shared.ts';
@@ -32,6 +33,11 @@ export { identify, type LibraryInput } from './library-identity.ts';
 // search.
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+/** One Zotero source for the writing libraries: a PDF file or the item's annotations and notes. */
+export interface ZoteroKnowledgeSource {
+  id: string; externalId: string; title: string; format: 'pdf' | 'notes'; fingerprint: string;
+  file?: string; annotations?: ZoteroAnnotation[]; notes?: ZoteroNote[];
+}
 /** The addresses a host name resolves to. */
 export type Lookup = (host: string) => Promise<{ address: string }[]>;
 export interface Snapshots { run(pdf: string, key?: string, frontPages?: number, signal?: AbortSignal): Promise<ReviewSnapshot> }
@@ -160,6 +166,9 @@ export class Library {
   private last = new Map<string, number>();
   private zotero?: ZoteroIndex;
   private local?: LocalZotero;
+  private knowledgeLocal?: { stamp: string; dataDir: string; items: ZoteroItem[] };
+  private desktop?: { profile: string; catalog?: Pick<LocalZotero, 'stamp' | 'dataDir' | 'items' | 'counts'>; at: number };
+  private desktopRead?: Promise<void>;
   private texts = new Map<string, Promise<ReviewSnapshot | null>>();
   // Zotero files not to link to a work until the time given: never again,
   // after the author took them away or they could not be read, or a while
@@ -189,7 +198,7 @@ export class Library {
   private stopped = false;
 
   readonly bibliography: Http;
-  constructor(readonly dir: string, private options: { snapshots: Snapshots; fetch?: Fetch; lookup?: Lookup; findZotero?: typeof findZotero; now?: () => number; sleep?: (ms: number) => Promise<unknown> }) {
+  constructor(readonly dir: string, private options: { snapshots: Snapshots; fetch?: Fetch; lookup?: Lookup; findZotero?: typeof findZotero; localApi?: LocalGet; now?: () => number; sleep?: (ms: number) => Promise<unknown> }) {
     this.bibliography = new Http(this.fetcher, undefined, options.now, options.sleep);
     fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'text'), { recursive: true });
@@ -663,6 +672,186 @@ export class Library {
 
   // --- Zotero --------------------------------------------------------------
 
+  /** The application supplies a dedicated loopback client. Keep matching,
+   * polling and per-entry lookups synchronous against a single snapshot. */
+  async refreshLocalZotero(force = false) {
+    if (!this.options.localApi || this.stopped || !this.useZotero()) return;
+    if (this.desktopRead) return this.desktopRead;
+    const location = this.zoteroLocation();
+    // A selected alternate profile must never pick up the running profile.
+    if (this.zoteroDir()) {
+      const detected = (this.options.findZotero ?? findZotero)();
+      if (!location || !detected || path.relative(location.dataDir, detected.dataDir)) return;
+    }
+    const profile = this.profileStamp(location);
+    if (profile === null) return;
+    if (!force && this.desktop?.profile === profile && this.now - this.desktop.at < 5000) return;
+    const job = readZoteroLocalApi(location?.dataDir, () => location ? this.profileKnowledge(location) : [], this.options.localApi)
+      .then(({ items, dataDir }) => {
+        if (this.stopped || this.desktopRead !== job) return;
+        const catalog = { stamp: randomUUID(), dataDir, items, counts: {
+          items: items.length, withPdf: items.filter(item => item.pdfs.length).length,
+          citationKeys: items.filter(item => item.citationKeys.length).length,
+        } };
+        this.desktop = { profile, catalog, at: this.now };
+      }, () => {
+        // Refusal, timeout or a torn page: read the profile and Web API as before.
+        if (this.desktopRead === job) this.desktop = { profile, at: this.now };
+      }).finally(() => { if (this.desktopRead === job) this.desktopRead = undefined; });
+    this.desktopRead = job;
+    return job;
+  }
+
+  // A profile can be locked or mid-write. An unavailable stamp cannot
+  // establish the identity of desktop results or prove an item was deleted.
+  private profileStamp(location: ReturnType<typeof findZotero>) {
+    try { return location ? zoteroStamp(location) : ''; }
+    catch { return null; }
+  }
+
+  private desktopCatalog(location: ReturnType<typeof findZotero>) {
+    if (this.desktop && this.desktop.profile === this.profileStamp(location)) return this.desktop.catalog;
+  }
+
+  /** A missing attachment URL, incomplete desktop result, or temporarily
+   * unreadable database is insufficient evidence to mark an import removed. */
+  canConfirmLocalRemoval(externalId: string) {
+    const location = this.zoteroLocation();
+    if (!this.useZotero() || !location || !this.knowledgeLocal || this.knowledgeLocal.stamp !== this.profileStamp(location)) return false;
+    const [library, key, source] = externalId.split('/');
+    const item = this.knowledgeLocal.items.find(row => 'local:' + row.libraryID === library && row.key === key);
+    if (source === 'notes') return !item?.notes?.length && !item?.annotations?.length;
+    return !item?.unavailablePdfs?.includes(source) && !item?.attachments?.some(file => file.key === source);
+  }
+
+  /** Stable choices for writing-library imports: each item's PDF and, for a
+   * local library, its annotations and notes. */
+  knowledgeItems() {
+    return this.zoteroKnowledgeChoices().map(({ id, title, details, format, externalId }) => ({ id, title, details, format, externalId }));
+  }
+  /** The Zotero sources under stable external identities, with fingerprints
+   * used to detect updates without downloading or extracting anything here. */
+  async knowledgeZoteroStates(externalIds: string[]) {
+    const wanted = new Set(externalIds);
+    const choices = this.zoteroKnowledgeChoices().filter(choice => wanted.has(choice.externalId));
+    const states: { id: string; externalId: string; title: string; format: 'pdf' | 'notes'; fingerprint: string }[] = [];
+    for (const choice of choices) {
+      const fingerprint = await this.zoteroKnowledgeFingerprint(choice);
+      if (fingerprint) states.push({ id: choice.id, externalId: choice.externalId, title: choice.title, format: choice.format, fingerprint });
+    }
+    return states;
+  }
+  /** One Zotero source ready to import or refresh: its PDF file (download
+   * from the account when needed), or its annotations and notes. */
+  async knowledgeZoteroSource(id: string): Promise<ZoteroKnowledgeSource> {
+    if (!this.useZotero()) throw new Error('Refresh Zotero.');
+    const choice = this.zoteroKnowledgeChoices().find(item => item.id === id);
+    if (!choice) throw new Error('Refresh Zotero.');
+    if (choice.format === 'notes') {
+      const item = this.localKnowledgeItem(choice.externalId);
+      if (!item) throw new Error('Refresh Zotero.');
+      const fingerprint = `notes:${createHash('sha256').update(JSON.stringify([item.annotations ?? [], item.notes ?? []])).digest('hex')}`;
+      return { id, externalId: choice.externalId, title: choice.title, format: 'notes', fingerprint, annotations: item.annotations ?? [], notes: item.notes ?? [] };
+    }
+    const local = this.localKnowledgePdf(choice.externalId);
+    if (local) {
+      if (!fs.existsSync(local)) throw new Error('PDF unavailable.');
+      return { id, externalId: choice.externalId, title: choice.title, format: 'pdf', fingerprint: `pdf:${await sha256(local)}`, file: local };
+    }
+    const web = this.webKnowledgePdf(choice.externalId);
+    const account = this.account();
+    if (web && account) {
+      const got = await this.download(web.url, this.zoteroAuth(account.key));
+      if (got && got !== 'unavailable' && this.account()?.key === account.key && this.useZotero()) {
+        return { id, externalId: choice.externalId, title: choice.title, format: 'pdf', fingerprint: `md5:${web.md5}`, file: this.own(got.hash) };
+      }
+    }
+    throw new Error('PDF unavailable.');
+  }
+  private localKnowledgeItem(externalId: string) {
+    for (const item of this.localKnowledgeZotero()) {
+      const ids = this.localKnowledgeIds(item);
+      if (ids.notes === externalId || ids.pdf === externalId) return item;
+    }
+    return null;
+  }
+  private localKnowledgeIds(item: ZoteroItem) {
+    const libraryID = item.libraryID ?? 0;
+    const pdf = item.attachments?.find(attachment => attachment.file) ?? (item.pdfs[0] ? { key: 'pdf', file: item.pdfs[0] } : null);
+    return {
+      pdf: pdf ? `local:${libraryID}/${item.key}/${pdf.key}` : null,
+      notes: (item.annotations?.length ?? 0) + (item.notes?.length ?? 0) > 0 ? `local:${libraryID}/${item.key}/notes` : null,
+    };
+  }
+  private localKnowledgePdf(externalId: string) {
+    for (const item of this.localKnowledgeZotero()) {
+      if (this.localKnowledgeIds(item).pdf !== externalId) continue;
+      const attachment = item.attachments?.find(entry => entry.file);
+      if (attachment?.file) return attachment.file;
+      if (item.pdfs[0]) return item.pdfs[0];
+    }
+    return null;
+  }
+  private webKnowledgePdf(externalId: string) {
+    for (const item of this.webZotero()?.items ?? []) {
+      for (const attachment of item.attachments ?? []) {
+        if (!attachment.remote) continue;
+        if (`web:${item.library}/${item.key}/${attachment.key}` === externalId) return attachment.remote;
+      }
+      // Older cached items without attachment identities fall back to the first PDF.
+      if (item.remote?.[0] && `web:${item.library}/${item.key}/file` === externalId) return item.remote[0];
+    }
+    return null;
+  }
+  private zoteroKnowledgeChoices() {
+    if (!this.useZotero()) return [] as ({ id: string; title: string; details: string; format: 'pdf' | 'notes'; externalId: string })[];
+    const choices: { id: string; title: string; details: string; format: 'pdf' | 'notes'; externalId: string }[] = [];
+    const add = (externalId: string, format: 'pdf' | 'notes', title: string, item: ZoteroItem, notes = false) => {
+      if (choices.some(choice => choice.externalId === externalId)) return;
+      const base = [item.year, item.doi, ...item.citationKeys, ...(item.searchTerms ?? [])].filter(Boolean).join(' ');
+      const details = notes ? [`${item.annotations?.length ?? 0} annotations`, `${item.notes?.length ?? 0} notes`, base].filter(Boolean).join(' · ') : base;
+      const id = createHash('sha256').update(JSON.stringify(['zotero', externalId, format])).digest('hex');
+      choices.push({ id, title, details, format, externalId });
+    };
+    for (const item of this.localKnowledgeZotero()) {
+      const ids = this.localKnowledgeIds(item);
+      if (ids.pdf) add(ids.pdf, 'pdf', item.title, item);
+      if (ids.notes) add(ids.notes, 'notes', `${item.title} — annotations and notes`, item, true);
+    }
+    for (const item of this.webZotero()?.items ?? []) {
+      const attachments = (item.attachments ?? []).filter(attachment => attachment.remote);
+      if (!attachments.length && item.remote?.[0]) attachments.push({ key: 'file', libraryID: 0, itemKey: item.key, remote: item.remote[0], name: item.remote[0].name });
+      for (const attachment of attachments) add(`web:${item.library}/${item.key}/${attachment.key}`, 'pdf', item.title, item);
+    }
+    return choices;
+  }
+  private async zoteroKnowledgeFingerprint(choice: { externalId: string; format: 'pdf' | 'notes' }) {
+    if (choice.format === 'notes') {
+      const item = this.localKnowledgeItem(choice.externalId);
+      return item ? `notes:${createHash('sha256').update(JSON.stringify([item.annotations ?? [], item.notes ?? []])).digest('hex')}` : null;
+    }
+    const local = this.localKnowledgePdf(choice.externalId);
+    if (local) return fs.existsSync(local) ? `pdf:${await sha256(local)}` : null;
+    const web = this.webKnowledgePdf(choice.externalId);
+    return web ? `md5:${web.md5}` : null;
+  }
+  /** Local Zotero items with their picker metadata, annotations and notes,
+   * cached by the same stamp as the matching index. */
+  private localKnowledgeZotero() {
+    const location = this.zoteroLocation();
+    return this.desktopCatalog(location)?.items ?? this.profileKnowledge(location);
+  }
+  private profileKnowledge(location: ReturnType<typeof findZotero>) {
+    if (!location) return [];
+    const stamp = this.profileStamp(location);
+    if (stamp === null) return this.knowledgeLocal?.dataDir === location.dataDir ? this.knowledgeLocal.items : [];
+    if (this.knowledgeLocal?.stamp === stamp && this.knowledgeLocal.dataDir === location.dataDir) return this.knowledgeLocal.items;
+    try {
+      const items = readZotero(location, stamp, undefined, true);
+      this.knowledgeLocal = { stamp, dataDir: location.dataDir, items };
+      return items;
+    } catch { return this.knowledgeLocal?.dataDir === location.dataDir ? this.knowledgeLocal.items : []; }
+  }
   /** The items with a PDF in the Zotero library on this computer, read
    * again when its databases change; while one cannot be read, the last
    * read stands. */
@@ -722,6 +911,7 @@ export class Library {
     if (this.account() && this.now >= this.retrySyncAt && (!this.cache() || this.now - this.cache()!.synced > RETRY_FAILED)) this.syncZotero();
   }
   async zoteroSettings(sync = false, choice?: unknown) {
+    await this.refreshLocalZotero(sync);
     await this.checkLocal();
     if (choice !== undefined) {
       this.refreshImports();
@@ -754,7 +944,7 @@ export class Library {
   private zoteroIndex() {
     // Synchronous paper matching reads only its original PDF index. Any
     // changed catalogue and annotations are read in the background.
-    const local = this.localZotero(this.zoteroLocation(), false), web = this.webZotero();
+    const local = this.desktopCatalog(this.zoteroLocation()) ?? this.localZotero(this.zoteroLocation(), false), web = this.webZotero();
     if (this.imports.enabled) void this.checkLocal().then(() => this.refreshImports());
     if (!local && !web) return null;
     const stamp = `${local?.stamp ?? ''}|${web?.stamp ?? ''}`;
@@ -1625,6 +1815,16 @@ export class Library {
     this.syncTask = ready;
     void ready.finally(() => { if (this.syncTask === ready) this.syncTask = null; });
   }
+  /** Sync the connected account now and wait for that sync, for checks that
+   * compare the latest cloud attachment versions. Returns why the sync could
+   * not complete, so callers do not mistake unavailable data for removals. */
+  async refreshZoteroAccount(): Promise<SyncProblem | null> {
+    if (!this.account()) return null;
+    this.syncZotero();
+    const task = this.syncTask;
+    if (task) await task.catch(() => undefined);
+    return this.syncProblem;
+  }
   /** Connect the account an API key belongs to, in place of any other. */
   async connectZotero(key: string) {
     const trimmed = key.trim();
@@ -1665,12 +1865,12 @@ export class Library {
    * with how many of its items have a PDF and a citation key to match by,
    * and the account's, syncing it first when asked. */
   zoteroStatus(sync = false, prepared = false): ZoteroStatus {
-    const location = this.zoteroLocation(), local = location && (prepared ? this.local : this.localZotero(location)), chosen = this.zoteroDir();
+    const location = this.zoteroLocation(), local = this.desktopCatalog(location) ?? (location && (prepared ? this.local : this.localZotero(location))), chosen = this.zoteroDir();
     const account = this.account(), cache = this.cache();
     if (sync || (this.now >= this.retrySyncAt && cache?.libraries.some(l => !l.annotations))) this.syncZotero();
     this.refreshImports();
     return {
-      local: { chosen, ...(!location ? { state: 'missing' } : local?.dataDir === location.dataDir ? { state: 'ready', dataDir: local.dataDir, ...local.counts } : { state: 'unreadable', dataDir: location.dataDir }) },
+      local: { chosen, ...(local ? { state: 'ready', dataDir: local.dataDir, ...local.counts } : location ? { state: 'unreadable', dataDir: location.dataDir } : { state: 'missing' }) },
       account: account ? { username: account.username, libraries: webCounts(cache), syncing: this.queued.has(this.syncId()), synced: cache?.synced ?? null, problem: this.syncProblem } : null,
       use: this.useZotero(),
       import: this.imports.status((location ? this.localProblem : null) ?? this.syncProblem, cache),
@@ -1691,6 +1891,8 @@ export class Library {
   /** Choose Zotero's data directory, the folder with zotero.sqlite, or go
    * back to the one Zotero's settings name. */
   setZoteroDir(dir: string | null) {
+    this.desktop = undefined;
+    this.desktopRead = undefined;
     if (dir === null) this.db.prepare("DELETE FROM settings WHERE name = 'zoteroDir'").run();
     else {
       const folder = path.resolve(dir.trim().replace(/^~(?=$|[\\/])/, os.homedir()));
@@ -1708,6 +1910,8 @@ export class Library {
    * with Zotero again as their papers are looked at. */
   setUseZotero(use: boolean) {
     if (this.useZotero() === use) return;
+    this.desktop = undefined;
+    this.desktopRead = undefined;
     this.db.prepare("INSERT OR REPLACE INTO settings(name, value) VALUES ('zotero', ?)").run(use ? 'on' : 'off');
     if (this.imports.enabled) this.refreshImports();
     if (use) return;

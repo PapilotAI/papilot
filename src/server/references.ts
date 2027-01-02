@@ -264,7 +264,7 @@ export async function confirmEntry(root: string, id: string, on: boolean) {
 // long list of papers never holds up an AI review.
 let sharedLibrary: { library: Library; snapshots: ReviewSnapshots } | undefined;
 export function library(dir = path.join(DATA, 'library')) {
-  if (!sharedLibrary) { const snapshots = new ReviewSnapshots(); sharedLibrary = { library: new Library(dir, { snapshots }), snapshots }; }
+  if (!sharedLibrary) { const snapshots = new ReviewSnapshots(); sharedLibrary = { library: new Library(dir, { snapshots, localApi: fetch }), snapshots }; }
   return sharedLibrary.library;
 }
 export async function stopLibrary() {
@@ -337,6 +337,7 @@ export async function libraryReport(root: string, options: LibraryOptions, store
   const waitForCheck = startOnline && check.idle
     ? () => (checkedPromise ??= check.idle!().then(() => check.lookup(inputs, false, false).checks))
     : undefined;
+  if (options.zotero && !options.poll && entries.length) await store.refreshLocalZotero();
   const ids: string[] = [], before = store.works.identityRevision;
   for (let i = 0; i < entries.length; i += 100) {
     if (i) await setImmediate();
