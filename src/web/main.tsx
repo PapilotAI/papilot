@@ -1066,7 +1066,7 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
     return undefined;
   }
   // PDF or Changes stays as the author left it when they come back to the paper.
-  const [mode, showMode] = useState<PdfMode>(() => !initialTarget && !isPlayground && readPlace('mode:' + project.id) === 'changes' ? 'changes' : 'pdf'), [committing, setCommitting] = useState(false);
+  const [mode, showMode] = useState<PdfMode>(() => !initialTarget && !isPlayground && readPlace('mode:' + project.id) === 'changes' ? 'changes' : 'pdf'), [committing, setCommitting] = useState<{ scope: 'staged' | 'all'; key: string } | null>(null);
   const setMode = (value: PdfMode) => {
     if (isPlayground && value === 'changes') { window.dispatchEvent(new CustomEvent('papilot:playground-open', { detail: 'example-clarity' })); return; }
     showMode(value); savePlace('mode:' + project.id, value); };
@@ -1085,10 +1085,25 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
   const notesLabel = notes.length ? `${t('My notes')} · ${markdownDoc ? tn(notes.length, 'Note on the document', '{n} notes on the document') : tn(notes.length, 'Note on the PDF', '{n} notes on the PDF')}` : t('My notes');
   const notesButton = <button type="button" data-notes-home="library" className={'icon-button' + (readingNotes ? ' active' : '')} aria-label={notesLabel} title={notesLabel} aria-pressed={readingNotes} onClick={() => { if (readingNotes) void closeReadingNotes(); else { setActive(''); setReadingNotes(true); } }}><Icon name="notes" size={16}/>{notes.length > 0 && <span className="notes-count" aria-hidden="true">{notes.length}</span>}</button>;
   const pdfTools = <>{tools}{problemsButton}{notesButton}{share}{panelControls}</>;
-  // Uncommitted commits every changed file; the Git panel chooses files.
+  const staged = Array.isArray(git?.files) && !git.merging ? git.files.filter(file => file.staged).map(file => file.path) : [];
   const uncommitted = uncommittedFiles(git).map(file => file.path);
+  const stagedOnly = committing?.scope === 'staged', commitFiles = stagedOnly ? staged : uncommitted;
+  const commitKey = (paths: string[]) => JSON.stringify([project.id, git?.branch, ...paths]);
+  const commitOpen = committing && commitFiles.length > 0 && committing.key === commitKey(commitFiles);
+  useEffect(() => {
+    if (committing && !commitOpen) setCommitting(null);
+  }, [committing, commitOpen]);
+  const commitStaged = () => setCommitting({ scope: 'staged', key: commitKey(staged) });
+  const stagedLabel = tn(staged.length, 'Commit staged changes in 1 file', 'Commit staged changes in {n} files');
   const reloadGit = () => void api<GitStatus>(`/projects/${project.id}/git`).then(onGit, () => undefined);
-  const commitButton = uncommitted.length > 0 && <button type="button" className="button primary commit-all" title={t('Commit all uncommitted changes')} onClick={() => setCommitting(true)}><Icon name="commit" size={14}/><span>{t('Commit…')}</span></button>;
+  // A partial commit must use the index, even when both lists contain the same paths.
+  const commitButtons = <>
+    {staged.length > 0 && <button type="button" className="button primary commit-staged" title={stagedLabel} onClick={commitStaged}>{t('Commit staged…')}</button>}
+    {uncommitted.length > 0 && <button type="button" className={'button commit-all ' + (staged.length ? 'secondary' : 'primary')} title={t('Commit all uncommitted changes')} onClick={() => setCommitting({ scope: 'all', key: commitKey(uncommitted) })}>
+      {!staged.length && <Icon name="commit" size={14}/>}<span>{staged.length ? t('Commit all…') : t('Commit…')}</span>
+    </button>}
+  </>;
+  const stagedCompletion = staged.length > 0 && <button type="button" className="commit-button" title={stagedLabel} onClick={commitStaged}>{t('Commit staged…')}</button>;
   const [outline, setOutline] = useState<OutlineItem[]>([]), [section, setSection] = useState(-1);
   const switcher = <>{navigation}<ModeSwitch mode={mode} onMode={async value => {
     if (!await closeReadingNotes()) return;
@@ -1112,7 +1127,7 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
   }
   return <>
     {mode === 'changes' ? <section className="manuscript-pages" aria-label={t('Uncommitted changes in the PDF')}>
-      <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButton}{pageTools}</>} onDecided={reloadGit}
+      <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButtons}{pageTools}</>} completion={stagedCompletion} onDecided={reloadGit}
         sources={review} onOpenSource={request => { source.reveal(request.file, request.lines, request.marks); showPanel('source'); return true; }}
         onCurrentChange={change => { if (!phone()) void source.follow(change, () => showPanel('source')); }}/>
     </section> : <section ref={pages} className="manuscript-pages" data-undo-scope="manuscript" data-undo-project={project.id} aria-label={markdownDoc ? t('Document') : t('PDF preview')} aria-busy={!build || build.status === 'building'}>
@@ -1144,10 +1159,10 @@ function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenc
       {returnedPlace && active === returnedPlace && notes.some(note => note.id === returnedPlace && note.key !== build?.key) && <div className="manuscript-note" role="status"><NotePlacementWarning/></div>}
       {readingNotes && <><div aria-hidden="true" className="pdf-reading-notes-scrim" onClick={() => void closeReadingNotes()}/><aside className="pdf-reading-notes" style={libraryPlace()} aria-label={t('PDF note library')}><NotesPanel key={project.id + ':' + (manuscriptDocument(data) || '')} controller={notesPanel} notes={notes} sections={data?.noteSections} pageLayouts={data?.notePageLayouts} currentKey={build?.key} active={active} actions={actions} importNotes={!markdownDoc && build?.key ? importNotes : undefined} onShow={show} onAdded={() => void reviewAddedNotes()} onClose={() => void closeReadingNotes()}/></aside></>}
     </section>}
-    {committing && <CommitDialog branch={git?.branch ?? null} files={uncommitted} remote={Boolean(git?.remote)} agent={writer && agentLabel(writer.agent)} onClose={() => setCommitting(false)}
-      generate={writer && (fresh => api<{ message: string }>(`/projects/${project.id}/git/message`, { paths: uncommitted, ...writer, language: commitMessageLanguage(), fresh }).then(result => result.message))}
+    {commitOpen && <CommitDialog branch={git?.branch ?? null} files={commitFiles} description={stagedOnly ? stagedLabel : undefined} remote={Boolean(git?.remote)} agent={writer && agentLabel(writer.agent)} onClose={() => setCommitting(null)}
+      generate={writer && (fresh => api<{ message: string }>(`/projects/${project.id}/git/message`, { paths: commitFiles, staged: stagedOnly || undefined, ...writer, language: commitMessageLanguage(), fresh }).then(result => result.message))}
       commit={async (message, push) => {
-        const result = await api<{ commit: string; git: GitStatus; pushError?: string }>(`/projects/${project.id}/git/commit`, { message, paths: uncommitted, push });
+        const result = await api<{ commit: string; git: GitStatus; pushError?: string }>(`/projects/${project.id}/git/commit`, { message, ...(stagedOnly ? { staged: true } : { paths: commitFiles }), push });
         onGit(result.git);
         // The commit stands even when the push fails; the author can push again.
         if (result.pushError) reportError(result.pushError);

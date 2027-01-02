@@ -5,9 +5,8 @@ import { Icon } from './icons.tsx';
 import { keepDialogFocus } from './focus.ts';
 import { t, tn } from './i18n.ts';
 
-// Commits everything uncommitted in the paper, from Uncommitted, or one task's
-// accepted edits, from the task. Choosing which files a commit takes is left
-// to the Git panel. A commit that would also take other uncommitted edits in
+// The caller chooses the working tree, the Git index or one task's accepted
+// edits. A task commit that would also take other uncommitted edits in
 // the same passages asks first, showing exactly what it will contain.
 export function CommitDialog({ branch, files, description, initialMessage, remote, agent, generate, commit, applyOnly, onClose }: {
   branch: string | null; files: string[]; description?: string; initialMessage?: string; remote: boolean; agent?: string;

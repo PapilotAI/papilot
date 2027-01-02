@@ -353,7 +353,7 @@ try {
   const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
   await expect(shortcuts).toContainText('Anchor shortcuts work while the PDF is focused.');
   await expect(shortcuts).toContainText('Reject the current proposal. In Uncommitted, revert the change.');
-  await expect(shortcuts).not.toContainText('stage or unstage');
+  await expect(shortcuts).toContainText('Accept the current proposal. In Uncommitted, stage or unstage it.');
   await expect(shortcuts).toContainText('Shift+B');
   const acceptKey = shortcuts.getByRole('button', { name: 'Change shortcut: Accept change', exact: true });
   await acceptKey.click(); await acceptKey.press('r');

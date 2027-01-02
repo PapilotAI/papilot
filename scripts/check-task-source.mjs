@@ -983,6 +983,12 @@ try {
       await mobilePage.getByRole('button', { name: 'Show task list', exact: true }).click();
       await mobilePage.locator('.manuscript-link').click();
       await mobilePage.locator('.pdf-modes').getByRole('button', { name: 'Uncommitted', exact: true }).click();
+      // Check the initial comparison before opening a source card in the inline view.
+      const mobileComparison = mobilePage.locator('.review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+      await expect(mobileComparison).toHaveAttribute('aria-pressed', 'true', { timeout: 60000 });
+      await expect(mobileViewer.locator('.compare-page').first()).toBeVisible({ timeout: 60000 });
+      await mobileComparison.click();
+      await expect(mobileComparison).toHaveAttribute('aria-pressed', 'false');
       await expect(mobileViewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
       await mobileViewer.locator('.change.current .source-toggle').click();
       await expect(mobilePage.locator('.source-panel .cm-editor')).toBeVisible();
@@ -997,6 +1003,8 @@ try {
       await expect(mobileSave).toBeDisabled({ timeout: 30000 });
       await mobilePage.locator('.source-panel-close').click();
       await expect(mobilePage.locator('.manuscript .review-frame')).toBeVisible();
+      // Saving starts a build. Keep the fixture database open until its PDF is current.
+      await expect.poll(async () => (await manuscripts.state('paper', f.root)).build.current, { timeout: 90000 }).toBe(true);
     } finally {
       await mobilePage.close();
     }

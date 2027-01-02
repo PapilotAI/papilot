@@ -3,16 +3,20 @@
 // open reviews follow a change through storage.
 export type ReviewLayout = "stacked" | "side-by-side";
 export const LAYOUT_STORAGE = "papilot:review:layout";
-export function readLayout(): ReviewLayout {
+// The manuscript starts side by side. Its choice is independent of task reviews.
+export const layoutStorage = (changes = false) => changes ? "papilot:changes:layout" : LAYOUT_STORAGE;
+export function readLayout(changes = false): ReviewLayout {
   try {
-    return localStorage.getItem(LAYOUT_STORAGE) === "side-by-side" ? "side-by-side" : "stacked";
+    const saved = localStorage.getItem(layoutStorage(changes));
+    if (saved === "side-by-side" || saved === "stacked") return saved;
   } catch {
-    return "stacked";
+    /* Use the initial layout when storage is unavailable. */
   }
+  return changes ? "side-by-side" : "stacked";
 }
-export function saveLayout(layout: ReviewLayout) {
+export function saveLayout(layout: ReviewLayout, changes = false) {
   try {
-    localStorage.setItem(LAYOUT_STORAGE, layout);
+    localStorage.setItem(layoutStorage(changes), layout);
   } catch {
     /* Optional storage: the choice lasts for this page. */
   }

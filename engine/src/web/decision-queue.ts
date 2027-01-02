@@ -1,6 +1,6 @@
 import type { Decision } from "../types.ts";
 
-export type QueuedKind = "accept" | "reject" | "comment";
+export type QueuedKind = "accept" | "reject" | "comment" | "unstage";
 /** A decision the review shows at once and sends after the earlier ones. */
 export interface QueuedDecision {
   /** The same for every attempt, so the engine applies a retried decision once. */
@@ -14,6 +14,7 @@ const DECIDED: Record<QueuedKind, Decision> = {
   accept: "accepted",
   reject: "rejected",
   comment: "commented",
+  unstage: "pending",
 };
 /** The decisions as they will be once every queued one is confirmed. */
 export function withQueued(

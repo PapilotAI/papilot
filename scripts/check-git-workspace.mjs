@@ -230,6 +230,20 @@ try {
   assert.equal(messageRequests.at(-1).staged, undefined);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 
+  // A staged-only commit must use the index even when the worktree matches HEAD.
+  await page.locator('.commit-staged').click();
+  await expect(dialog.locator('.modal-description')).toHaveText('Commit staged changes in 2 files');
+  await expect(dialog.locator('.commit-files li')).toHaveText(['paper.bbl', 'restored.tex']);
+  await expect(dialogMessage).toHaveValue(/^Written by /);
+  assert.equal(messageRequests.at(-1).staged, true);
+  assert.deepEqual(messageRequests.at(-1).paths, ['paper.bbl', 'restored.tex']);
+  await dialogMessage.fill('Commit the index only');
+  await dialog.getByRole('button', { name: 'Commit', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(actions.at(-1), ['commit', { message: 'Commit the index only', staged: true, push: false }]);
+  await expect(page.locator('.commit-staged')).toHaveCount(0);
+  await expect(commitAll).toBeVisible();
+
   // Apply needs no commit message, even for a task with a Chinese title.
   Object.assign(task, { title: '改进引言', status: 'reviewing', deferred: true, review: { state: 'done', round: 1, counts: { accepted: 1 }, files: ['main.tex'] } });
   const taskLink = page.locator(`.task-row[data-task="${task.id}"] .task-link`);
@@ -451,6 +465,7 @@ try {
   await expect(toolbar.getByRole('button', { name: 'Push', exact: true })).toBeDisabled();
   // Retrying a task commit keeps its recorded destination and message.
   assert.deepEqual(actions, [
+    ['commit', { message: 'Commit the index only', staged: true, push: false }],
     ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'workspace', keepCurrent: false }], ['apply', { mode: 'commit', keepCurrent: false }],
     ['apply', { mode: 'workspace', keepCurrent: true }], ['apply', { mode: 'workspace', keepCurrent: false }],
     ['commit', { message: 'Clarify the introduction', paths: ['main.tex', 'references.bib'], push: false }],

@@ -41,7 +41,7 @@ const stateRoute = (round?: number | null) => {
   return `/state${text ? `?${text}` : ""}`;
 };
 import { EFFECTS_EVENT, EFFECTS_STORAGE, readExpandedEffects } from "./effect-preferences.ts";
-import { LAYOUT_STORAGE, readLayout, saveLayout, type ReviewLayout } from "./layout-preference.ts";
+import { layoutStorage, readLayout, saveLayout, type ReviewLayout } from "./layout-preference.ts";
 import { holdReader } from "./reader-handoff.ts";
 import type { PdfReaderCrop } from "./pdf-reader.ts";
 import { language, locale, t, tn, withLanguage } from "./i18n.ts";
@@ -89,18 +89,22 @@ const ACTION: Record<string, string> = {
   comment: "Comment",
 };
 // A host can show a repository's uncommitted changes instead of a task's
-// round (Papilot does, with ?changes). Rejecting reverts a change on disk;
-// nothing else is decided there: a commit takes every change, and choosing
-// what a commit takes is the host's Git panel's business.
+// round (Papilot does, with ?changes). Accepting stages a change in the Git
+// index, rejecting reverts it on disk, and a staged change can be unstaged.
+// Every change stays in view: staged ones remain uncommitted.
 const CHANGE_ACTION: Record<string, string> = {
+  accept: "Stage",
   reject: "Revert",
+  unstage: "Unstage",
 };
-// Uncommitted changes on disk carry no label; only reverted or edited ones do.
 const CHANGE_STATE: Record<string, string> = {
+  pending: "Unstaged",
+  accepted: "Staged",
   rejected: "Reverted",
   commented: "Edited",
+  mixed: "Partly staged",
 };
-type Kind = ActionKind;
+type Kind = ActionKind | "unstage";
 const PHASE: Record<string, string> = {
   snapshot: "Taking a snapshot",
   build: "Compiling LaTeX",
@@ -407,12 +411,12 @@ export function ReviewApp({
   }, []);
   // Both versions of the whole paper, page beside page, when the host serves
   // both; remembered, and followed by other open reviews.
-  const [chosenLayout, setChosenLayout] = useState<ReviewLayout>(readLayout);
+  const [chosenLayout, setChosenLayout] = useState<ReviewLayout>(() => readLayout(changes));
   useEffect(() => {
-    const stored = (event: StorageEvent) => { if (event.key === LAYOUT_STORAGE || event.key === null) setChosenLayout(readLayout()); };
+    const stored = (event: StorageEvent) => { if (event.key === layoutStorage(changes) || event.key === null) setChosenLayout(readLayout(changes)); };
     window.addEventListener('storage', stored);
     return () => window.removeEventListener('storage', stored);
-  }, []);
+  }, [changes]);
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches);
   useEffect(() => {
     const query = matchMedia(NARROW), changed = () => setNarrow(query.matches);
@@ -551,24 +555,32 @@ export function ReviewApp({
     ),
     browsing = history || changes,
     label = (kind: string) => t((changes ? CHANGE_ACTION : ACTION)[kind] ?? kind),
-    stateLabel = (value: string) => {
-      const key = changes ? CHANGE_STATE[value] ?? "" : STATE[value] ?? value;
-      return key ? t(key) : "";
-    };
+    stateLabel = (value: string) =>
+      t((changes ? CHANGE_STATE : STATE)[value] ?? value);
   // Keyboard handlers read the newest checks, not those of their render.
   const hazardsNow = useRef(hazards);
   hazardsNow.current = hazards;
-  // What each button acts on: undecided changes, which in changes mode are
-  // the changes still on disk.
+  // What each button acts on: undecided changes, or in changes mode the
+  // staged ones for Unstage and every change still on disk for Revert.
   const targets = (units: string[], kind: Kind) =>
-    units.filter(inFocus).filter((id) => (kind === "comment" || !waiting.has(id)) && decisions[id] === "pending");
+    units.filter(inFocus).filter((id) => (kind === "comment" || !waiting.has(id)) && (
+      kind === "unstage"
+        ? decisions[id] === "accepted"
+        : changes && kind === "reject"
+          ? ["pending", "accepted"].includes(decisions[id])
+          : decisions[id] === "pending"),
+    );
   // Only undecided changes can be decided: a decided one is changed back
   // with Undo while that is possible. One still waiting for its comparison
   // can only be commented on.
   const kinds = (units: string[]): Kind[] =>
     !changes
       ? targets(units, "accept").length ? ["accept", "reject", "comment"] : targets(units, "comment").length ? ["comment"] : []
-      : targets(units, "reject").length ? ["reject"] : [];
+      : targets(units, "accept").length
+        ? ["accept", "reject"]
+        : targets(units, "unstage").length
+          ? ["unstage", "reject"]
+          : [];
   // The applied tasks that made a change, when every part of it is theirs.
   const originOf = (units: string[]) => {
     const found = units.map((id) => detail?.origins?.[id]), key = (list?: { task: string }[]) => list?.map((item) => item.task).join("\0");
@@ -1459,7 +1471,7 @@ export function ReviewApp({
   }, [detail, placed, variants, changes, live, previewing, building]);
   const fullPaper = Boolean(detail?.pdf) && !detail?.sourceOnly && !detail?.rendering && placeable(placed),
     paperView = fullPaper && !paperUnavailable,
-    canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && !phoneDock && !narrow,
+    canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && (changes || (!phoneDock && !narrow)),
     compare = canCompare && chosenLayout === "side-by-side",
     showWaitingBanner = Boolean(
       !paperView &&
@@ -1617,7 +1629,7 @@ export function ReviewApp({
     const anyPending = nextPending(stops, after, current, focused);
     if (target < 0 && anyPending < 0)
       entry.done = changes
-        ? ""
+        ? (kind === "accept" ? t("All changes are staged.") : "")
         : focused ? t("Review complete") : t("All changes reviewed. Your decisions are saved.");
     epoch.current++;
     window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind } }));
@@ -1695,7 +1707,10 @@ export function ReviewApp({
     // nothing reaches the server or compiles.
     const shouldFocus = document.hasFocus();
     const token = interactionToken.current;
-    const withdrawn = queue.current!.withdraw();
+    // In Uncommitted, Undo only reverses a revert. Keep any queued staging
+    // requests and wait for them to finish before restoring the last revert.
+    const pending = queue.current!.pending;
+    const withdrawn = !changes || pending.at(-1)?.kind === "reject" ? queue.current!.withdraw() : null;
     if (withdrawn) {
       window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "undo" } }));
       epoch.current++;
@@ -1933,7 +1948,7 @@ export function ReviewApp({
         }
       }
       const action = shortcutAction(event, shortcuts);
-      if (!action || (changes && (action === 'accept' || action === 'comment'))) return;
+      if (!action || (changes && action === 'comment')) return;
       // Side by side with no change selected, or when cropping hides or the
       // current stop is outside the scroll viewport, a shortcut decides nothing.
       const currentEl =
@@ -1979,10 +1994,15 @@ export function ReviewApp({
       const waits = !changes && (activeUnitGroup ?? stops[current]?.units ?? []).some((id) => waiting.has(id) && decisions[id] === "pending");
       if ((action === 'accept' || action === 'reject') && waits && !targets(activeUnitGroup ?? stops[current]?.units ?? [], "accept").length)
         setToast(waitingLabel());
-      else if (action === 'accept' || action === 'reject') {
+      else if (action === 'accept') {
+        if (activeUnitGroup && focusedUnit && currentMeta) {
+          const kind = kinds(activeUnitGroup)[0] ?? "accept";
+          void decideUnit(kind, current, focusedUnit, currentMeta.subUnits);
+        } else void decide(kinds(stops[current]?.units ?? [])[0] ?? "accept");
+      } else if (action === 'reject') {
         if (activeUnitGroup && focusedUnit && currentMeta)
-          void decideUnit(action, current, focusedUnit, currentMeta.subUnits);
-        else void decide(action);
+          void decideUnit("reject", current, focusedUnit, currentMeta.subUnits);
+        else void decide("reject");
       } else if (action === 'comment') beginComposer(activeUnitGroup ? targets(activeUnitGroup, "comment") : undefined);
       else if (action === 'next') {
         window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "next" } }));
@@ -2060,7 +2080,7 @@ export function ReviewApp({
           : units;
     const renderDecisionButtons = (list: Kind[]) =>
       list.map((kind) => {
-        const keys = shortcuts[kind],
+        const keys = shortcuts[kind === "unstage" ? "accept" : kind],
           count =
             optionActive && optionPreview?.units?.length
               ? optionUnits.length
@@ -2192,14 +2212,14 @@ export function ReviewApp({
                 </span>
               )}
             </>
-          ) : remaining >= 0 && !changes ? (
+          ) : remaining >= 0 ? (
             <button
               className="skip"
               aria-keyshortcuts={shortcuts.pending.join(' ')}
-              title={[t("Next undecided"), shortcuts.pending.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
+              title={[changes ? t("Next unstaged") : t("Next undecided"), shortcuts.pending.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
               onClick={() => select(remaining)}
             >
-              {t("Next undecided")}
+              {changes ? t("Next unstaged") : t("Next undecided")}
             </button>
           ) : (
             <span className="complete">
@@ -2419,8 +2439,8 @@ export function ReviewApp({
       // change's own comparison looks different.
       reviewAgain = block.units.some((id) => again.has(id)),
       expanded = focusedBlock || browsing || index === linkedChange || reviewAgain,
-      // A reverted change shows the text that is back on disk; the others
-      // keep their before and after.
+      // A reverted change shows the text that is back on disk; staged and
+      // unstaged ones keep their before and after.
       key = !changes && !history && reviewed ? mixedKey(detail!.round, index, block.units, decisions, variants) : null,
       mixedPreview = key ? mixedPreviews[key] : undefined,
       resolved = focusedBlock || history || index === linkedChange
@@ -2955,13 +2975,13 @@ export function ReviewApp({
       if (detail?.type === "claim") setHostLayout(value => value + 1);
       else if (detail?.type === "compare") {
         const next = detail.compare ? "side-by-side" : "stacked";
-        saveLayout(next);
+        saveLayout(next, changes);
         setChosenLayout(next);
       }
     };
     window.addEventListener(REVIEW_LAYOUT_COMMAND, command);
     return () => window.removeEventListener(REVIEW_LAYOUT_COMMAND, command);
-  }, []);
+  }, [changes]);
   useEffect(() => {
     window.dispatchEvent(new CustomEvent<ReviewLayoutState>(REVIEW_LAYOUT_STATE, { detail: { available: canCompare, compare } }));
   }, [canCompare, compare, hostLayout]);
@@ -3076,18 +3096,23 @@ export function ReviewApp({
           </div>
         )}
         <div className="bar-end">
-          {/* Uncommitted changes are counted once, by the navigator. */}
-          {!changes && (
-            <ReviewProgress
-              value={count.decided}
-              total={count.total}
-              label={t("{decided} of {total} decided", { decided: count.decided, total: count.total })}
-            />
-          )}
+          <ReviewProgress
+            value={changes ? count.accepted : count.decided}
+            total={changes ? count.accepted + count.pending : count.total}
+            label={changes
+              ? t("{staged} of {total} staged", {
+                  staged: count.accepted,
+                  total: count.accepted + count.pending,
+                })
+              : t("{decided} of {total} decided", {
+                  decided: count.decided,
+                  total: count.total,
+                })}
+          />
           {/* Batch decisions cover only undecided changes; accepted,
               rejected and commented changes keep their state. A single
               undecided change is decided from its own bar. */}
-          {undecided.length > 1 && !changes && (
+          {undecided.length > 1 && (batch.length > 0 || !changes) && (
             <div className="batch-decisions">
               {batch.length > 0 && (
                 <button
@@ -3102,11 +3127,17 @@ export function ReviewApp({
                   title={
                     state?.decisionLock ||
                     [
-                      tn(
-                        batch.length,
-                        "Accept {n} undecided change",
-                        "Accept {n} undecided changes",
-                      ),
+                      changes
+                        ? tn(
+                            batch.length,
+                            "Stage the {n} unstaged change.",
+                            "Stage the {n} unstaged changes.",
+                          )
+                        : tn(
+                            batch.length,
+                            "Accept {n} undecided change",
+                            "Accept {n} undecided changes",
+                          ),
                       undecided.length > batch.length
                         ? tn(
                             undecided.length - batch.length,
@@ -3118,40 +3149,46 @@ export function ReviewApp({
                       .filter(Boolean)
                       .join(" ")
                   }
-                  aria-label={t("Accept all ({n})", { n: batch.length })}
+                  aria-label={
+                    changes
+                      ? t("Stage all ({n})", { n: batch.length })
+                      : t("Accept all ({n})", { n: batch.length })
+                  }
                   aria-describedby={state?.decisionLock ? "review-lock" : undefined}
                   onClick={() => void decide("accept", batch)}
                 >
                   <span className="batch-label">
-                    {t("Accept all")}
+                    {changes ? t("Stage all") : t("Accept all")}
                   </span>
                   <span className="batch-count">{batch.length}</span>
                 </button>
               )}
-              <button
-                type="button"
-                className="ghost reject reject-all"
-                disabled={
-                  busy ||
-                  !latest ||
-                  Boolean(composer) ||
-                  Boolean(lockOf(state, "reject"))
-                }
-                title={
-                  actionLock("reject") ||
-                  tn(
-                    undecided.length,
-                    "Reject {n} undecided change",
-                    "Reject {n} undecided changes",
-                  )
-                }
-                aria-label={t("Reject all ({n})", { n: undecided.length })}
-                aria-describedby={lockOf(state, "reject") ? "review-lock" : undefined}
-                onClick={() => void decide("reject", undecided)}
-              >
-                <span className="batch-label">{t("Reject all")}</span>
-                <span className="batch-count">{undecided.length}</span>
-              </button>
+              {!changes && (
+                <button
+                  type="button"
+                  className="ghost reject reject-all"
+                  disabled={
+                    busy ||
+                    !latest ||
+                    Boolean(composer) ||
+                    Boolean(lockOf(state, "reject"))
+                  }
+                  title={
+                    actionLock("reject") ||
+                    tn(
+                      undecided.length,
+                      "Reject {n} undecided change",
+                      "Reject {n} undecided changes",
+                    )
+                  }
+                  aria-label={t("Reject all ({n})", { n: undecided.length })}
+                  aria-describedby={lockOf(state, "reject") ? "review-lock" : undefined}
+                  onClick={() => void decide("reject", undecided)}
+                >
+                  <span className="batch-label">{t("Reject all")}</span>
+                  <span className="batch-count">{undecided.length}</span>
+                </button>
+              )}
             </div>
           )}
           {/* "All decided" would repeat the meter's "N of N decided". */}
@@ -3196,7 +3233,7 @@ export function ReviewApp({
               title={t("Show before and after side by side")}
               onClick={() => {
                 const next = compare ? "stacked" : "side-by-side";
-                saveLayout(next);
+                saveLayout(next, changes);
                 setChosenLayout(next);
               }}
             >
@@ -3290,10 +3327,19 @@ export function ReviewApp({
       )}
       <div className="review-body">
         <main id="paper" ref={paper} tabIndex={-1} onScroll={onScroll}>
-          {changes && detail && !stops.length && (
+          {changes && detail && !count.pending && (count.accepted > 0 || !stops.length) && (
             <div className="review-complete" role="status" tabIndex={-1}>
-              <strong>{t("No uncommitted changes")}</strong>
-              <span>{t("The PDF matches the last commit.")}</span>
+              <strong>
+                {count.accepted
+                  ? t("All changes are staged")
+                  : t("No uncommitted changes")}
+              </strong>
+              <span>
+                {count.accepted
+                  ? t("Commit them when you are ready.")
+                  : t("The PDF matches the last commit.")}
+              </span>
+              <div className="review-complete-actions" />
             </div>
           )}
           {!changes && detail && !history && !count.pending && (
@@ -3683,6 +3729,7 @@ export function ReviewApp({
       {confirm && (
         <ConfirmReferences
           items={confirm.items}
+          staging={changes}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
             const chosen = confirm;
@@ -3702,9 +3749,11 @@ export function ReviewApp({
             <dl>
               {(changes
                 ? [
+                    [shortcuts.accept.map(bindingLabel).join(' / '), "Stage or unstage"],
                     [shortcuts.reject.map(bindingLabel).join(' / '), "Revert"],
                     [shortcuts.next.map(bindingLabel).join(' / '), "Next change"],
                     [shortcuts.previous.map(bindingLabel).join(' / '), "Previous change"],
+                    [shortcuts.pending.map(bindingLabel).join(' / '), "Next unstaged"],
                     ...(hostSourceAvailable ? [[shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"]] : []),
                     [["⌘Z / Ctrl+Z", ...shortcuts.undo.map(bindingLabel)].join(' / '), "Undo revert"],
                     ["⌘C / Ctrl+C", "Copy selected PDF text"],

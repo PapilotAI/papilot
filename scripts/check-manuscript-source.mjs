@@ -118,7 +118,9 @@ try {
     for (const [line, expected] of [[/^Water/, 'H2O'], [/^First/, 'First']]) {
       const { x, y } = printed(line, expected[0]);
       await page.mouse.dblclick(x, y);
-      await checkCopy(expected);
+      // Native Chromium word selection on Windows includes the following
+      // space. Check both the exact selected text and the clipboard bytes.
+      await checkCopy(process.platform === 'win32' ? expected + ' ' : expected);
     }
   } finally { pdf.close(); }
 
@@ -317,6 +319,8 @@ try {
   await anchors.press('Escape');
   const movedSource = ORIGINAL.replace('A separate paragraph', 'Inserted page text.\\newpage\n\nA separate paragraph');
   fs.writeFileSync(intro, movedSource); await manuscripts.written('paper', root); await compiled();
+  // The server can finish compiling before the reader replaces its old pages.
+  await expect(word('Inserted')).toBeVisible({ timeout: 30000 });
   await anchorButton.click();
   await expect(anchorRow.locator('.pdf-anchor-page')).toHaveText('2', { timeout: 30000 });
   await shot('anchor-moved');
@@ -735,6 +739,13 @@ try {
   await compiled();
   await page.getByRole('button', { name: 'Uncommitted', exact: true }).click();
   const viewer = page.frameLocator('.review-frame');
+  // Check the initial comparison, then use the inline cards to follow the
+  // text of individual changes in both directions.
+  const comparison = page.locator('.review-host-bar').getByRole('button', { name: 'Side by side', exact: true });
+  await expect(comparison).toHaveAttribute('aria-pressed', 'true', { timeout: 90000 });
+  await expect(viewer.locator('.compare-page').first()).toBeVisible({ timeout: 90000 });
+  await comparison.click();
+  await expect(comparison).toHaveAttribute('aria-pressed', 'false');
   const rewritten = viewer.locator('article.change', { hasText: 'rewritten' }), heronsChange = viewer.locator('article.change', { hasText: 'herons' }).first();
   await expect(rewritten).toBeVisible({ timeout: 90000 });
   const count = await viewer.locator('article.change').count(), picked = await rewritten.getAttribute('data-stop');

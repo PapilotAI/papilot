@@ -369,6 +369,11 @@
     "textHash": "811c50b98e4cdf98aa6b00171555ed3b6604fb5f483ac122f5e7af886ece682a",
     "model": "manual-review"
   },
+  "Choose stage, unstage or revert.": {
+    "revision": "5c6113f1be920a4af101651d614329444b6e62edfd9762f089418af0ba27dcb1",
+    "textHash": "61aa4123434cc533a35536685208f9fb853e7f77d9f2be3b0b8d9a76c86ffe25",
+    "model": "gemini-4-argon-medium"
+  },
   "Choose the PDF to share.": {
     "revision": "46e6172b1ec6e221dc789067acf9ec709a3d1a7f4ee7ec6c9f2ac0af5d4eeb51",
     "textHash": "34f6e44348db240027fbba4cfbfcf22f5ae0a3feeaa2fa8960a60302fcb7407f",

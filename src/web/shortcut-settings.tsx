@@ -17,7 +17,7 @@ export function ShortcutSettings() {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   const keyLabel = (binding: string) => mac ? bindingLabel(binding).replace(/⌘\+/g, '⌘').replace(/Ctrl\+/g, '⌃').replace(/Alt\+/g, '⌥').replace(/Shift\+/g, '⇧') : bindingLabel(binding);
   const labels: Record<ShortcutAction, [string, string]> = {
-    accept: [t('Accept change'), t('Accept the current proposal.')],
+    accept: [t('Accept change'), t('Accept the current proposal. In Uncommitted, stage or unstage it.')],
     reject: [t('Reject change'), t('Reject the current proposal. In Uncommitted, revert the change.')],
     comment: [t('Request a revision'), t('Write feedback on the current proposed change.')],
     next: [t('Next change'), t('Move to the next visible change.')],

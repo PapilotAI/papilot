@@ -461,8 +461,9 @@ export function ReferenceBanner({ references, checks, pending, confirmed = {}, c
 }
 
 /** Asks before accepting entries that are not verified. */
-export function ConfirmReferences({ items, onCancel, onConfirm }: {
+export function ConfirmReferences({ items, staging, onCancel, onConfirm }: {
   items: { label: string; reasons: string[] }[];
+  staging: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -472,7 +473,7 @@ export function ConfirmReferences({ items, onCancel, onConfirm }: {
     <div className="help-backdrop" onClick={onCancel}>
       <dialog open aria-labelledby="references-confirm-title" className="references-confirm" onClick={(e) => e.stopPropagation()}>
         <h2 id="references-confirm-title">
-          {t("Accept bibliography entries that are not verified?")}
+          {staging ? t("Stage bibliography entries that are not verified?") : t("Accept bibliography entries that are not verified?")}
         </h2>
         <ul>
           {items.map((item, i) => (
@@ -489,7 +490,7 @@ export function ConfirmReferences({ items, onCancel, onConfirm }: {
             {t("Cancel")}
           </button>
           <button type="button" className="accept" ref={confirm} onClick={onConfirm}>
-            {t("Accept anyway")}
+            {staging ? t("Stage anyway") : t("Accept anyway")}
           </button>
         </div>
       </dialog>

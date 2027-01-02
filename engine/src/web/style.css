@@ -523,6 +523,11 @@ kbd {
   background: var(--after);
   --side-bar: var(--green);
 }
+/* PDF strips already carry precise added/removed marks. The surrounding
+   lines provide context, including when the strip spans the entire page. */
+.side:is(.before, .after):not(.markdown-side) {
+  background: transparent;
+}
 .side.after.identical {
   min-height: 0;
   background: transparent;
@@ -790,6 +795,7 @@ kbd {
 .edits-row-actions .accept { color: var(--green); }
 .edits-row-actions .reject { color: var(--red); }
 .edits-row-actions .comment { color: var(--accent); }
+.edits-row-actions .unstage { color: var(--text-2); }
 @media (pointer: coarse) {
   .edits-row-actions button {
     min-block-size: 36px;
@@ -1671,6 +1677,9 @@ progress.comparison-progress-bar::-moz-progress-bar {
 }
 .actions .comment:not(:disabled):hover {
   background: var(--accent-soft);
+}
+.actions .unstage {
+  color: var(--text-2);
 }
 .actions .undo {
   margin-left: 4px;
@@ -2650,7 +2659,7 @@ body {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
-.unit-focus-group button:is(.accept, .reject, .comment) {
+.unit-focus-group button:is(.accept, .reject, .comment, .unstage) {
   height: 24px;
   min-width: 24px;
   padding: 0 6px;
@@ -2914,7 +2923,8 @@ body {
   -webkit-mask: var(--compare-icon) center / contain no-repeat;
   mask: var(--compare-icon) center / contain no-repeat;
 }
-.compare-actions .accept {
+.compare-actions .accept,
+.compare-actions .stage {
   --compare-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'><path d='M20 6 9 17l-5-5'/></svg>");
   color: var(--green);
 }
@@ -2937,6 +2947,9 @@ body {
 }
 .compare-actions .source-toggle {
   --compare-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16'/></svg>");
+}
+.compare-actions .unstage {
+  --compare-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");
 }
 .ghost.layout-toggle {
   width: 28px;

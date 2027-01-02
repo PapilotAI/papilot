@@ -215,6 +215,10 @@ test("renders SVG strips, SVG marks and selectable text without browser errors",
   await expect.poll(() => page.locator(".pdf-glyph").count()).toBeGreaterThan(100);
   await page.screenshot({ path: ".cache/browser-review.png", fullPage: false });
   const overlay = page.locator(".pdf-strip .pdf-focus-marks").first();
+  // Only the changed words carry diff colors, even on full-page strips.
+  for (const side of ["before", "after"]) {
+    await expect(page.locator(`.side.${side}:has(.pdf-strip)`).first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  }
   await expect(overlay).toHaveAttribute("aria-hidden", "true");
   await expect(overlay).toHaveCSS("pointer-events", "none");
   await expect(overlay).toHaveCSS("mix-blend-mode", "multiply");

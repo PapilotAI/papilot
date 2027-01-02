@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { annotateReviewState } from '../src/server/review.ts';
 import type { Task, TaskStatus } from '../src/shared.ts';
 import type { PageState, RoundDetail } from '../engine/src/types.ts';
@@ -94,7 +95,7 @@ test('viewer locks buttons and keyboard decisions, permits comments, and follows
   ]);
   const { chromium, expect } = createRequire(import.meta.url)('../engine/node_modules/@playwright/test') as typeof import('../engine/node_modules/@playwright/test/index.js');
   const server = Fastify();
-  await server.register(staticFiles, { root: new URL('../engine/dist/web', import.meta.url).pathname });
+  await server.register(staticFiles, { root: fileURLToPath(new URL('../engine/dist/web', import.meta.url)) });
   await server.listen({ host: '127.0.0.1', port: 0 });
   const origin = `http://127.0.0.1:${(server.server.address() as { port: number }).port}`;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
