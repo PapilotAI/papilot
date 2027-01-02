@@ -6,6 +6,8 @@
    lights and the sidebar toggle with no divider line cutting across them. */
 [data-desktop-controls="left"] .sidebar{position:relative;padding-top:var(--toolbar-height)}
 [data-desktop-controls="left"] .sidebar-header{min-height:34px;padding:0 10px 4px;border-bottom:0}
+/* Its toggle sits beside the window controls, which leaves this row empty. */
+[data-desktop-controls="left"] .sidebar-header:not(.has-host-nav){min-height:0;padding:0}
 [data-desktop-controls="left"] .sidebar-header>.icon-button{position:absolute;top:8px;right:10px;z-index:20;-webkit-app-region:no-drag}
 [data-desktop]{--desktop-controls-width:calc(20px + 32px * var(--desktop-window-buttons))}
 [data-desktop="win32"]{--desktop-controls-width:calc(46px * var(--desktop-window-buttons))}
@@ -18,7 +20,7 @@
    does. A group filling the window meets them itself. */
 [data-desktop-controls="left"] .sidebar-collapsed :is(.panel-layout[data-left]:not([data-filled]) .panel-column[data-side=left]>.panel-group:first-child,.panel-group[data-filled])>.panel-strip{padding-left:calc(4px + var(--desktop-leading-space,0px))}
 [data-desktop-controls="left"] .main .panel-layout[data-left]>.panel-middle .sidebar-toggle{margin-left:0}
-[data-desktop] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar,.review-host-bar){-webkit-app-region:drag}
+[data-desktop] :is(.pdf-toolbar,.library-page-head,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar,.review-host-bar){-webkit-app-region:drag}
 /* Over the changes the host bar lets clicks through to the viewer's own bar,
    whose controls it marks with these holes. They take no clicks themselves. */
 .review-host-bar>.review-bar-hole{position:absolute;pointer-events:none;-webkit-app-region:no-drag}
@@ -55,7 +57,7 @@
 [data-desktop-controls="right"] .panel-layout[data-right]:not([data-filled])>.panel-middle,
 [data-desktop-controls="right"] .panel-group{--desktop-window-space:0px}
 [data-desktop-controls="right"] :is(.panel-layout:not([data-filled]) .panel-column[data-side=right]>.panel-group:first-child,.panel-group[data-filled]){--desktop-window-space:var(--desktop-controls-width)}
-[data-desktop-controls="right"] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.panel-strip,.git-details-toolbar,.git-diff-toolbar,.review-tools){padding-right:calc(8px + var(--desktop-window-space,0px))}
+[data-desktop-controls="right"] :is(.pdf-toolbar,.library-page-head,.workspace-navigation,.review-placeholder-toolbar,.panel-strip,.git-details-toolbar,.git-diff-toolbar,.review-tools){padding-right:calc(8px + var(--desktop-window-space,0px))}
 [data-desktop-controls="right"] .review-host-bar.pdf-toolbar{padding-right:0}
 [data-desktop-controls="right"] .git-workspace .git-panel{--desktop-window-space:0px}
 @media(max-width:680px){
@@ -75,4 +77,16 @@
 @media(max-width:680px){
   [data-desktop-controls="left"] .workspace-navigation{padding-left:calc(4px + var(--desktop-leading-space))}
   [data-desktop-controls="left"] .workspace-navigation>.sidebar-toggle{margin-left:0}
+}
+
+/* Only the top row shares the window controls. A PDF in References has
+   no tab strip, so its toolbar or adjacent pane takes that space. */
+[data-desktop] .library-tabs{-webkit-app-region:drag}
+[data-desktop] .library-tabs .panel-tab{-webkit-app-region:no-drag}
+[data-desktop-controls="right"] .library-tabs{padding-right:calc(8px + var(--desktop-window-space))}
+[data-desktop-controls="right"] .library-tabs~:is(.library-page,.library-pdf-panel){--desktop-window-space:0px}
+[data-desktop-controls="right"] .reference-page .reading-right .reading-item{padding-top:var(--toolbar-height)}
+[data-desktop-controls="left"] .sidebar-collapsed .reference-page .library-reader{padding-top:var(--toolbar-height)}
+@media(max-width:900px){
+  [data-desktop-controls="left"] .reference-page .library-reader{padding-top:var(--toolbar-height)}
 }

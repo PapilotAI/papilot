@@ -49,6 +49,7 @@ await page.route('**/api/**', async route => {
     notes.push(note); return json(note);
   }
   if (url.pathname.endsWith('/note-results')) return json({ notes: [] });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected fixture request ${url.pathname}`);
 });
 const rail = () => page.getByRole('toolbar', { name: 'Marking tools' });

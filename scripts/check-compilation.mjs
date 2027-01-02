@@ -59,6 +59,7 @@ await page.route('**/api/**', async route => {
     task.status = 'building'; task.review.job = { status: 'running', phase: 'building' };
     return json(task);
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error(`Unexpected fixture request: ${url.pathname}`);
 });
 await page.route('**/review/**', route => route.fulfill({ contentType: 'text/html', body: '<html><head></head><body><div class="bar">Review</div><main id="paper">PDF comparison</main></body></html>' }));

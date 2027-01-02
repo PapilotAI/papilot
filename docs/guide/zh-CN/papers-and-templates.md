@@ -32,7 +32,7 @@ Papilot 也支持编译用 [Typst](https://typst.app) 编写的文档，并在�
 
 - **打开或从模板创建**：照常打开或导入文件夹，或者打开 **New document → Templates** 并将格式从 **LaTeX** 切换为 **Typst**，直接浏览并创建 [Typst Universe](https://typst.app/universe) 模板。文件夹里没有 LaTeX 主文档时，Papilot 会选择没有被其他 Typst 文件 include 或 import 的 Typst 文件，优先 `main.typ`；有多个候选时会请你选择要编译的文件。**Files** 列表会为这些文件显示 **Compile this document**。
 - **批注、编辑源码与审阅**：Typst 不生成 SyncTeX，Papilot 通过比对 PDF 上印出的文字和源码文字，把 PDF 位置对应回源码。正文会对应到准确的源码行（包括 `#include` 的文件）；公式、表格和模板生成的文字可能对应到最近的一行，也可能没有对应。审阅会按 Typst 标题（`=`、`==`、`#heading(...)`，跨 `#include` 文件）对改动分组，**Papilot Writer** 也能直接解析 Typst 文档大纲、图表、标签与引用。
-- **文献库与引用检查**：Papilot 会自动识别 `#bibliography(...)` 指定的 `.bib` 与 Hayagriva `.yml` / `.yaml` 文献文件，追踪跨 `#include` 文件的 `@key` 和 `#cite(<key>, ...)` 引用（并排除文档内部 `<label>` 交叉引用），因此**文献库**、引用核查、证据标记和审阅文献改动检查都像 LaTeX 文档一样可用。
+- **文献库与引用检查**：Papilot 会自动识别 `#bibliography(...)` 指定的 `.bib` 与 Hayagriva `.yml` / `.yaml` 文献文件，追踪跨 `#include` 文件的 `@key` 和 `#cite(<key>, ...)` 引用（并排除文档内部 `<label>` 交叉引用），因此 **References**、引用核查、证据标记和审阅文献改动检查都像 LaTeX 文档一样可用（见[文献库与阅读笔记](library.md)）。
 - **问题列表**：Typst 的错误和警告会带着文件与行号显示在 **Problems** 列表中。有错误的 Typst 论文不会生成新的 PDF，因此会继续显示上一版 PDF。**Fix with an agent…** 会直接创建修复任务；编译设置诊断只适用于 LaTeX 论文。
 
 ## Markdown 文档
@@ -43,7 +43,7 @@ Papilot 也支持编译用 [Typst](https://typst.app) 编写的文档，并在�
 - **阅读**：文档以排版后的页面显示，支持表格、任务列表、`$…$` / `$$…$$` / `\(...\)` 公式以及原文件旁的本地图片。点击工具栏中的 **Page style** 菜单，可切换页面风格（**Paper** 学术衬线、**GitHub** 风格，或带实时字数/字符统计的 **HotCRP** rebuttal 风格）和页面宽度（**Narrow**、**Standard**、**Wide**、**Full width**）。点击段落、标题或列表项，会在源码编辑器中打开对应的行；保存后页面随之更新。点击工具栏中的打印按钮（或 **File › Print…**、`⌘P` / `Ctrl+P`）可打印或另存为 PDF。网页链接在新标签页中打开，指向其他文件的链接不会跳转，远程图片只显示其描述文字。
 - **页面批注**：在排版后的页面上选中文字即可添加批注、标记删除/替换或按颜色分组高亮。批注会显示在 **My notes** 中、随文档编辑自动跟踪行号变化，并可连同引用原文、章节上下文与源码行号一起发送给智能体。
 - **智能体任务与审阅**：任务像修改论文一样修改文档。审阅会以排版后的形式并排显示每段改动前后的内容，并标出改动的词语和行内格式变化；接受、拒绝、评论和撤销与论文相同，**Apply** 会把结果写入你的文件。
-- **不同之处**：Markdown 文档暂不支持 AI 审阅技能、带批注 PDF 导出、Version Management、文献库和文件列表。从 Papilot 中移除文档不会改动你的文件。
+- **不同之处**：Markdown 文档暂不支持 AI 审阅技能、带批注 PDF 导出、Version Management、**References** 和文件列表。从 Papilot 中移除文档不会改动你的文件。
 
 <a id="管理论文与多主文档仓库"></a>
 ## 管理文档与多主文档仓库

@@ -59,13 +59,13 @@ export async function fetchBibtex(id: { doi?: string; arxiv?: string }, key?: st
   let text: string;
   if (id.doi) {
     const response = await fetcher(`https://doi.org/${encodeURIComponent(cleanDoi(id.doi)).replace(/%2F/g, '/')}`, { headers: { 'User-Agent': AGENT, Accept: 'application/x-bibtex; charset=utf-8' }, redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT) });
-    if (!response.ok) throw toolError(response.status === 404 ? `No work has the DOI ${id.doi}.` : `doi.org answered ${response.status} for ${id.doi}.`);
+    if (!response.ok) throw Object.assign(toolError(response.status === 404 ? `No work has the DOI ${id.doi}.` : `doi.org answered ${response.status} for ${id.doi}.`), { status: response.status });
     text = await response.text();
   } else if (id.arxiv) {
     const arxiv = arxivId(id.arxiv);
     if (!arxiv) throw toolError(`${id.arxiv} is not an arXiv identifier.`);
     const response = await fetcher(`https://arxiv.org/bibtex/${arxiv}`, { headers: { 'User-Agent': AGENT }, signal: AbortSignal.timeout(TIMEOUT) });
-    if (!response.ok) throw toolError(`arXiv answered ${response.status} for ${arxiv}.`);
+    if (!response.ok) throw Object.assign(toolError(`arXiv answered ${response.status} for ${arxiv}.`), { status: response.status });
     text = await response.text();
   } else throw toolError('Give a DOI or an arXiv identifier.');
   if (!/^\s*@\w+\s*\{/.test(text)) throw toolError('The service did not return a BibTeX entry.');

@@ -49,6 +49,7 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
   if (url.pathname.endsWith('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error(`Unexpected app request ${url.pathname}`);
 });
 const open = async () => {

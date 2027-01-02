@@ -19,7 +19,7 @@ fs.mkdirSync('test-results', { recursive: true });
 async function checkSearchSpacing(page) {
   const gap = await page.locator('.sidebar').evaluate(sidebar => {
     const actions = sidebar.querySelector('.sidebar-actions');
-    const above = actions.getClientRects().length ? actions : sidebar.querySelector('.sidebar-header');
+    const above = actions.getClientRects().length ? actions : sidebar.querySelector('.sidebar-paper-bar');
     return sidebar.querySelector('.task-list-tools').getBoundingClientRect().top - above.getBoundingClientRect().bottom;
   });
   assert.equal(gap, 8, 'Task search keeps one gap below the visible divider, with or without paper navigation');

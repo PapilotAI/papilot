@@ -78,6 +78,7 @@ await page.route('**/api/**', async route => {
     return json(target);
   }
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error(`Unexpected app request ${url.pathname}`);
 });
 await page.route('**/review/**', route => route.fulfill({ contentType: 'text/html', body: '<html lang="en"><head></head><body><div class="bar">Review round 2</div><main id="paper"><p>PDF review fixture</p></main></body></html>' }));

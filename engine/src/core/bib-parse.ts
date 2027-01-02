@@ -213,7 +213,7 @@ export function parseBib(text: string, file = "", macros = defaultMacros()): Bib
   return entries;
 }
 
-const unquoteYaml = (raw: string) => {
+export const unquoteYaml = (raw: string) => {
   const trimmed = raw.trim();
   if (trimmed.startsWith('"')) {
     let out = "";
@@ -246,7 +246,7 @@ const unquoteYaml = (raw: string) => {
   return trimmed.replace(/\s+#.*$/, "").trim();
 };
 
-const splitYamlList = (inner: string) => {
+export const splitYamlList = (inner: string) => {
   const items: string[] = [];
   let start = 0, quote = "", brace = 0, bracket = 0;
   for (let i = 0; i < inner.length; i++) {
@@ -296,7 +296,7 @@ const parseYamlFlowMap = (raw: string): [string, string][] | null => {
   return pairs;
 };
 
-const stripYamlLineComment = (
+export const stripYamlLineComment = (
   line: string,
   openQuote: "" | '"' | "'" = "",
 ): { text: string; quote: "" | '"' | "'" } => {

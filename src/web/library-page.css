@@ -1,0 +1,100 @@
+.library-page{position:relative}
+.library-body[data-passages]{grid-template-columns:minmax(0,1fr)}
+.library-panel:not([data-detail]) .library-body[data-passages] .library-detail-pane,.library-panel[data-detail] .library-body[data-passages] .library-list-pane{display:none}
+.library-body[data-passages] .library-list-pane{border:0}
+.library-body[data-passages] :is(.library-search,.work-filters,.library-search+.work-error){width:min(720px,calc(100% - 24px));margin-inline:auto}
+.library-body[data-passages] :is(.work-filters,.library-search+.work-error){padding-inline:0}
+.passage-results>:is(.library-list,.passage-status,.work-error){max-width:744px;margin-inline:auto}
+.passage-status{display:flex;justify-content:space-between;padding:10px 16px 0;gap:8px;flex-wrap:wrap;color:var(--text-2);font-variant-numeric:tabular-nums}
+.passage-results .library-row-meta{gap:10px}
+.passage-results .library-row{align-items:flex-start}
+.passage-results .library-row-text{gap:5px;overflow-wrap:anywhere}
+.passage-quote{font-size:var(--text-base);line-height:1.55;color:var(--text-2);white-space:pre-line}
+.passage-quote mark{font-weight:600}
+.work-refresh{position:absolute;right:10px;bottom:10px;pointer-events:none}
+.library-page .works-blank{flex:1;flex-direction:column;gap:12px}
+.library-page .works-window{position:relative;padding-block:0}
+.works-window .library-item{position:absolute;left:8px;right:8px;align-items:center}
+.works-window .library-row{align-items:center;cursor:pointer;min-height:100%;padding:4px 10px}
+.works-window input{accent-color:var(--accent);flex-shrink:0}
+:is(.works-window,.library-imports) .library-row-title{line-height:1.35;display:block;white-space:nowrap;text-overflow:ellipsis;font-size:14px}
+.library-list-scroll>.button{display:flex;margin:6px auto 12px}
+.work-filters,.work-filter,.work-tags,.work-footer,.work-tag-list label,.work-error{display:flex;align-items:center;gap:6px}
+.work-filters{padding:2px 12px 10px;flex-wrap:wrap}
+.work-filters>span{margin-right:auto}
+.work-filters>.button:only-of-type{margin-left:auto}
+.work-filter{min-width:0;gap:0}
+.work-filter[data-selected=true]{max-width:42%;background:var(--accent-soft);border-radius:var(--r);border:1px solid var(--line-strong)}
+.work-filter[data-selected=true] .work-picker{background:none;box-shadow:none;border:0}
+.work-filter[data-selected=true] .work-picker svg:last-child{display:none}
+.work-picker{min-width:0;max-width:100%;justify-content:flex-start}
+.work-picker>span{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.work-picker>svg{flex-shrink:0}
+.work-options{position:fixed;z-index:40;inset:auto;margin:0;width:min(286px,calc(100vw - 16px));padding:5px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);box-shadow:var(--float);color:var(--text);font:400 var(--text-sm)/1.4 var(--sans);overflow:auto;overscroll-behavior:contain}
+.work-options [role=option]{display:flex;align-items:center;gap:8px;padding:7px 8px;cursor:pointer;border-radius:var(--r);overflow-wrap:anywhere}
+.work-options [role=option]>svg{flex:none}
+.work-options [role=option]>small,.work-tag-list small{margin-left:auto;font-variant-numeric:tabular-nums}
+.work-options [role=option]:hover,.work-options [data-active=true]{color:var(--menu-selection-fg);background:var(--menu-selection)}
+.work-options [role=option][data-active=true]{outline:1px solid transparent;outline-offset:-1px}
+.work-options>input{position:sticky;top:0}
+.library-work h3{margin:0;font-size:var(--text-base);font-weight:600}
+.work-tags{flex-wrap:wrap}
+.work-notes{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.work-notes>button:hover:enabled{background:var(--bg-muted);color:var(--text)}
+.work-notes>button{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:8px;align-items:start;text-align:left;font-size:var(--text-sm);line-height:1.5;padding:6px 4px;color:var(--text-2);border-radius:var(--r)}
+.work-notes>button>span:last-child{font-size:var(--text-xs);max-width:10em}
+.work-notes>button:disabled{cursor:default}
+.work-notes strong{display:block;color:var(--text);white-space:pre-wrap;font-weight:400;font-size:var(--text-base)}
+.work-notes h3 span{color:var(--text-3);font-weight:400;margin-left:5px}
+.work-note-index{display:grid;place-items:center;min-height:20px;background:var(--note-color,var(--primary));color:var(--note-ink,var(--primary-fg));border-radius:var(--r-pill);font-variant-numeric:tabular-nums}
+.work-error{color:var(--red);flex-wrap:wrap;padding:8px 12px;overflow-wrap:anywhere;font-size:var(--text-sm)}
+/* In a dialog, errors line up with the form. */
+.work-dialog+.work-error{padding:0 20px 14px}
+.work-field>.work-error{padding:0;font-weight:400}
+.work-summary,.work-dialog,.work-candidate>div,.work-field,.work-dialog label:not(.work-tag-list label){display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.work-summary{color:var(--text-2);font-size:var(--text-sm);overflow-wrap:anywhere}
+.work-summary .library-byline{white-space:normal}
+.work-summary strong{font-weight:550;color:var(--text);font-size:var(--text-base)}
+dialog.wizard-popup:has(.work-dialog){width:min(460px,calc(100vw - 24px))}
+.work-dialog{overflow:auto;padding:18px 20px;gap:14px;overscroll-behavior:contain;color:var(--text-2);line-height:1.45;font-size:var(--text-sm);overflow-wrap:anywhere}
+.work-dialog>span,.work-candidate>div>span{white-space:pre-wrap}
+.work-dialog label,.work-field{font-weight:500;color:var(--text)}
+.work-dialog :is(input:not([type=checkbox],[type=file]),textarea),.work-options>input{width:100%;min-width:0;border:1px solid var(--line-strong);border-radius:var(--r);background:var(--bg);color:var(--text);font:400 var(--text-base)/1.4 var(--sans);padding:7px 9px}
+.work-dialog textarea{resize:vertical}
+.work-dialog :is(input,textarea):focus-visible,.work-options>input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.work-dialog input:not([type=checkbox],[type=file])[aria-invalid=true]{border-color:var(--red)}
+.work-dialog [role=alert]{color:var(--red)}
+.work-dialog input[type=checkbox]{accent-color:var(--accent)}
+.work-dialog .work-picker{min-height:34px;justify-content:flex-start}
+.work-dialog .work-picker>svg:last-child{margin-left:auto}
+.work-tag-list label{min-height:34px;border-radius:var(--r);cursor:pointer;font-weight:400}
+.work-tag-list label:hover{background:var(--bg-muted)}
+.work-footer{justify-content:flex-end;flex-wrap:wrap;padding:10px 20px 16px}
+.work-footer .button,.work-dialog .button{max-width:100%;white-space:normal;height:auto;min-height:var(--control-height);padding-block:6px}
+.work-lookup{justify-self:end}
+/* What is under a dragged file stays readable, so the author sees where it goes. */
+.work-drop-overlay{position:absolute;inset:0;pointer-events:none;z-index:31;display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 7%,transparent);box-shadow:inset 0 0 0 2px var(--accent)}
+.work-drop-overlay>span{display:flex;align-items:center;gap:8px;max-width:calc(100% - 32px);padding:10px 16px;border-radius:var(--r-md);background:var(--accent);color:var(--accent-fg);font-weight:500;box-shadow:var(--float);overflow-wrap:anywhere}
+.work-drop-overlay svg{flex:none}
+/* PDFs on their way stand above the works, in rows of the same shape. */
+.library-list.library-imports{flex:none;max-height:45%;overflow:auto;padding:5px 8px;border-bottom:1px solid var(--line)}
+.library-imports .library-row{padding:4px 10px;min-height:52px}
+.library-imports div.library-row:hover{background:none}
+.library-imports .spinner{width:16px;height:16px;border-width:1.5px}
+.library-imports [data-failed]{color:var(--red);white-space:normal}
+.work-candidate{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start}
+.work-candidate+.work-candidate{border-top:1px solid var(--line);padding-top:14px}
+.work-candidate .button{justify-self:start}
+@media(max-width:760px){
+  dialog.wizard-popup:has(.work-dialog){margin:auto 0 0;width:100%;max-width:100%;max-height:calc(var(--viewport-height,100dvh) - 12px);border-radius:var(--r-lg) var(--r-lg) 0 0;padding-bottom:env(safe-area-inset-bottom)}
+  .work-dialog :is(input:not([type=checkbox],[type=file]),textarea),.work-options>input{font-size:16px}
+  .work-dialog .button,.work-footer .button,.work-tag-list label,.work-options [role=option]{min-height:40px}
+  .work-filters{gap:4px}
+  .work-filter[data-selected=true]{max-width:40%}
+  .work-tags>.work-tag>.icon-button{min-height:30px;width:26px}
+  .works-window input,.work-tag-list input{width:18px;height:18px}
+}
+@media(forced-colors:active){
+  .work-options [role=option][data-active=true]{outline-color:Highlight}
+  .work-note-index{border:1px solid CanvasText}
+}

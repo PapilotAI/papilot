@@ -7,6 +7,7 @@ import { activateDesktopInstaller, createElectronFetch, detectDesktopInstall, op
 import { isUpdateCanceled } from './update-download.mjs';
 import { createPendingTaskSlot, desktopNotifications } from './notifications.js';
 import { attachBackendKeepAwake, desktopKeepAwake } from './keep-awake.js';
+import { isZoteroItem } from './zotero-link.js';
 import { chooseEnvironment } from './environment-window.js';
 import { readEnvironment, saveEnvironment, prepareWsl, startWsl, linuxPath, type Environment } from './wsl.js';
 import { overleafSignIn } from './overleaf-sign-in.js';
@@ -262,6 +263,10 @@ else {
       }
     });
     ipcMain.handle('papilot:open-environment', event => { if (process.platform === 'win32' && appPage(event)) openEnvironment(); });
+    ipcMain.handle('papilot:zotero-item', async (event, url: unknown) => {
+      if (!appPage(event) || !isZoteroItem(url)) return false;
+      return shell.openExternal(url).then(() => true, () => false);
+    });
     ipcMain.handle('papilot:take-new-paper', event => { if (!appPage(event)) return null; const choice = pendingTemplate; pendingTemplate = null; return choice; });
     ipcMain.handle('papilot:take-open-task', event => (appPage(event) ? pendingOpenTask.take() : null));
     ipcMain.handle('papilot:current-environment', event => appPage(event) ? environment.kind === 'wsl' ? `WSL · ${environment.distribution}` : 'Windows' : '');

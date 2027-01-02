@@ -59,6 +59,7 @@ async function open(options, { desktop = false, zcode = false, codexHidden = fal
     if (url.pathname.endsWith('/manuscript/log')) return route.fulfill({ contentType: 'text/plain', body: 'LaTeX Warning: fixture' });
     if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
     if (url.pathname.endsWith('/manuscript/words')) return json(JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'))[Number(url.searchParams.get('page'))]);
+    if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
     throw new Error(`Unexpected fixture request: ${url.pathname}`);
   });
   await page.goto(`http://127.0.0.1:${server.server.address().port}`);

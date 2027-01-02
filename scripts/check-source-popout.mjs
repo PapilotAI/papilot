@@ -118,6 +118,7 @@ try {
   await expect(outField).toBeFocused();
 
   // Its undo history came along.
+  const redo = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y';
   await popup.keyboard.press('ControlOrMeta+z');
   await expect(outField).not.toContainText('Herons wade.');
   await popup.keyboard.press(redo);
@@ -146,11 +147,12 @@ try {
   assert.notEqual(await background(), lightBackground);
   await popup.screenshot({ path: 'test-results/source-popout-dark.png' });
   await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(() => popup.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
   await expect.poll(background).toBe(lightBackground);
 
   // Moving the main window to Library or Version Management keeps the popped-out
   // editor alive with its live CodeMirror instance and undo history.
-  await page.locator('.sidebar .library-link').click();
+  await page.locator('.sidebar .references-link').click();
   await expect(page.locator('.library-page')).toBeVisible();
   assert.equal(popup.isClosed(), false);
   await expect(outField).toContainText('Herons wade.');
@@ -189,7 +191,7 @@ try {
   watch(popup);
   const popField = popup.getByRole('textbox', { name: 'Edit source' });
   await expect(popField).toContainText('Herons wade.');
-  await page.locator('.sidebar .library-link').click();
+  await page.locator('.sidebar .references-link').click();
   await expect(page.locator('.library-page')).toBeVisible();
   await popField.click();
   await popup.keyboard.press('ControlOrMeta+End');
@@ -365,7 +367,7 @@ try {
   watch(popup);
   const popEditor = popup.getByRole('textbox', { name: 'Edit source' });
   await expect(popEditor).toContainText('missing-tree-a');
-  await page.locator('.sidebar .library-link').click();
+  await page.locator('.sidebar .references-link').click();
   await expect(page.locator('.library-page')).toBeVisible();
 
   const pollGate = new Promise(resolve => { releasePoll = resolve; });

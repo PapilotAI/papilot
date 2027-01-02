@@ -55,6 +55,7 @@ const handleApi = async route => {
     if (brokenPdf && url.searchParams.get('key') === 'new') return route.fulfill({ status: 503, json: { error: 'PDF unavailable' } });
     return route.fulfill({ contentType: 'application/pdf', body: pdf });
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected request: ${url.pathname}`);
 };
 await page.route('**/api/**', handleApi);

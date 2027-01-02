@@ -67,6 +67,7 @@ const routeApi = async route => {
   }
   if (url.pathname.endsWith('/items')) return json({ items: items.get(url.pathname.split('/')[3]) || [] });
   if (url.pathname.endsWith('/note-results')) return json({ notes: [] });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected fixture request ${url.pathname}`);
 };
 await page.route('**/api/**', routeApi);

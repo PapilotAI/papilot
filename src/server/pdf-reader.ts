@@ -97,6 +97,9 @@ export class PdfReader {
   place(current: string, notes: { note: Annotation; previous: string }[]): Promise<(AnnotationPlacement | null)[]> {
     return notes.length ? this.call('place', { current, notes }) : Promise.resolve([]);
   }
+  readingNotes(pdf: string, quotes: string[]) {
+    return this.call<{ pages: number; placements: (AnnotationPlacement | null)[] }>('readingNotes', { pdf, quotes });
+  }
 
   async sections(compiled: CompiledPaper, key: string, notes: Annotation[]): Promise<NoteSections> {
     if (this.stopped) throw new Error('The server is shutting down.');

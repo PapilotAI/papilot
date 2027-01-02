@@ -17,6 +17,7 @@ export function WelcomeHome({
   onBrowseTemplates,
   onImportPaper,
   onTryExample,
+  onOpenLibrary,
   onOpenConnect,
   onSyncOverleaf,
 }: {
@@ -28,6 +29,7 @@ export function WelcomeHome({
   onCreatePaper: () => void;
   onBrowseTemplates: () => void;
   onImportPaper: () => void;
+  onOpenLibrary: () => void;
   onTryExample: () => void;
   onOpenConnect: () => void;
   onSyncOverleaf: () => void;
@@ -96,6 +98,10 @@ export function WelcomeHome({
                 <span className="home-action-title">{t('Example project')}</span>
                 <span id={`${id}-ex-desc`} className="home-action-desc">{t('Try PDF annotations and visual diff review')}</span>
               </span>
+            </button>
+            <button type="button" className="home-action" onClick={onOpenLibrary}>
+              <span className="home-action-icon" aria-hidden="true"><Icon name="library" size={16}/></span>
+              <span className="home-action-title">{t('Open Library')}</span>
             </button>
           </div>
         </section>

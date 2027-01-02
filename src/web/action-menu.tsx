@@ -10,11 +10,17 @@ export interface MenuAction { id?: string; label: string; title?: string; detail
 // The trigger defaults to a "more" button; pass children for a labelled trigger.
 // A side menu opens beside its trigger, as a submenu does, and the arrow
 // keys toward and away from it open and close it.
-export function ActionMenu({ label, title, actions, children, className = 'icon-button more-button', menuClassName = '', align = 'end', disabled }: { label: string; title?: string | false; actions: MenuAction[]; children?: ReactNode; className?: string; menuClassName?: string; align?: 'start' | 'end' | 'side'; disabled?: boolean }) {
+export function ActionMenu({ label, title, actions, children, className = 'icon-button more-button', menuClassName = '', align = 'end', disabled, context, tabIndex }: {
+  label: string; title?: string | false; actions: MenuAction[]; children?: ReactNode; className?: string;
+  menuClassName?: string; align?: 'start' | 'end' | 'side'; disabled?: boolean;
+  tabIndex?: number; context?: { target: HTMLElement; x: number; y: number; dismiss: () => void };
+}) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  useLayoutEffect(() => { if (context) show(); }, [context]);
+  const opener = () => context?.target ?? trigger.current;
   // Close before the parent checks focus after a list update. A disabled
   // trigger cannot accept focus back from its popover.
   useLayoutEffect(() => {
@@ -25,8 +31,8 @@ export function ActionMenu({ label, title, actions, children, className = 'icon-
     const dismiss = () => menu.current?.hidePopover();
     // Close when a scrolling ancestor moves the trigger, but leave independent
     // panes (including a PDF finishing its load) and the menu itself alone.
-    const scroll = (event: Event) => { if (isNode(event.target) && event.target.contains(trigger.current) && !menu.current?.contains(event.target)) dismiss(); };
-    const view = viewOf(trigger.current);
+    const scroll = (event: Event) => { if (isNode(event.target) && event.target.contains(opener()) && !menu.current?.contains(event.target)) dismiss(); };
+    const view = viewOf(opener());
     view.addEventListener('resize', dismiss);
     // The phone menu is a fixed bottom sheet. Scrolling the content behind
     // it (including Chat following its latest message) does not move it.
@@ -34,7 +40,7 @@ export function ActionMenu({ label, title, actions, children, className = 'icon-
     return () => { view.removeEventListener('resize', dismiss); view.document.removeEventListener('scroll', scroll, true); };
   }, [open]);
   function position() {
-    const panel = menu.current!, rect = trigger.current!.getBoundingClientRect();
+    const panel = menu.current!, rect = context ? new DOMRect(context.x, context.y) : trigger.current!.getBoundingClientRect();
     if (align === 'side') {
       const right = rect.right + 6, left = rect.left - panel.offsetWidth - 6;
       panel.style.left = `${right + panel.offsetWidth <= viewOf(panel).innerWidth - 8 || left < 8 ? Math.max(8, Math.min(right, viewOf(panel).innerWidth - panel.offsetWidth - 8)) : left}px`;
@@ -60,20 +66,21 @@ export function ActionMenu({ label, title, actions, children, className = 'icon-
   }
   const radio = actions.some(action => action.checked !== undefined);
   return <span className="menu-anchor">
-    <button ref={trigger} type="button" className={className} aria-label={label} title={title === false ? undefined : (title ?? label)} disabled={disabled} aria-haspopup="menu" aria-expanded={open} popoverTarget={id} onClick={event => {
+    {!context && <button ref={trigger} tabIndex={tabIndex} type="button" className={className} aria-label={label} title={title === false ? undefined : (title ?? label)} disabled={disabled} aria-haspopup="menu" aria-expanded={open} popoverTarget={id} onClick={event => {
       event.preventDefault(); if (menu.current?.matches(':popover-open')) close(); else show();
     }} onKeyDown={event => {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); show(event.key === 'ArrowUp'); }
       else if (align === 'side' && event.key === 'ArrowRight') { event.preventDefault(); show(); }
-    }}>{children || <Icon name="more" size={18}/>}</button>
+    }}>{children || <Icon name="more" size={18}/>}</button>}
     <div ref={menu} id={id} popover="auto" role="menu" aria-label={label} className={'action-menu ' + menuClassName} onToggle={event => {
       const shown = (event.nativeEvent as ToggleEvent).newState === 'open'; setOpen(shown);
+      if (!shown) context?.dismiss();
     }} onKeyDown={event => {
       // Continue normal tab order from the trigger. A surrounding mobile drawer
       // must receive Tab so its focus boundary can wrap the final row safely.
-      if (event.key === 'Tab') { close(); trigger.current?.focus(); return; }
+      if (event.key === 'Tab') { close(); opener()?.focus(); return; }
       event.stopPropagation();
-      if (event.key === 'Escape' || (align === 'side' && event.key === 'ArrowLeft')) { event.preventDefault(); close(); trigger.current?.focus(); }
+      if (event.key === 'Escape' || (align === 'side' && event.key === 'ArrowLeft')) { event.preventDefault(); close(); opener()?.focus(); }
       else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         event.preventDefault(); const items = choices(), current = items.indexOf(menu.current!.ownerDocument.activeElement as HTMLElement);
         const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
@@ -86,8 +93,8 @@ export function ActionMenu({ label, title, actions, children, className = 'icon-
         const content = <>{icon || radio && <span className="menu-check">{action.checked && <Icon name="check" size={16}/>}</span>}<span className="menu-label">{action.label}{action.detail && <small className="menu-detail" aria-hidden="true">{action.detail}</small>}</span>{action.hint && <span className="menu-hint" aria-hidden="true">{action.hint}</span>}{icon && action.checked && <span className="menu-check"><Icon name="check" size={16}/></span>}</>;
         const item = action.href && !action.disabled
           ? <a key={action.id || action.label} role="menuitem" title={action.title} href={action.href} {...action.download ? { download: '' } : { target: '_blank', rel: 'noreferrer' }} onClick={close}>{content}</a>
-          : <button key={action.id || action.label} type="button" title={action.title} role={action.toggled !== undefined ? 'menuitemcheckbox' : action.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={action.toggled ?? action.checked} disabled={action.disabled} className={action.danger ? 'danger-text' : undefined} data-indent={action.indent || undefined} style={action.indent ? { paddingLeft: 10 + action.indent * 14 } : undefined} onClick={() => { close(); trigger.current?.focus(); action.select?.(); }}>{content}</button>;
-        const row = action.edit ? <div className="menu-item-row" key={action.id || action.label}>{item}<button type="button" role="menuitem" className="icon-button paper-actions" aria-label={action.edit.label} title={action.edit.label} aria-haspopup="dialog" onClick={() => { close(); trigger.current?.focus(); action.edit?.select(); }}><Icon name="pencil" size={15}/></button></div> : item;
+          : <button key={action.id || action.label} type="button" title={action.title} role={action.toggled !== undefined ? 'menuitemcheckbox' : action.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={action.toggled ?? action.checked} disabled={action.disabled} className={action.danger ? 'danger-text' : undefined} data-indent={action.indent || undefined} style={action.indent ? { paddingLeft: 10 + action.indent * 14 } : undefined} onClick={() => { close(); opener()?.focus(); action.select?.(); }}>{content}</button>;
+        const row = action.edit ? <div className="menu-item-row" key={action.id || action.label}>{item}<button type="button" role="menuitem" className="icon-button paper-actions" aria-label={action.edit.label} title={action.edit.label} aria-haspopup="dialog" onClick={() => { close(); opener()?.focus(); action.edit?.select(); }}><Icon name="pencil" size={15}/></button></div> : item;
         return action.divider ? [<div key={action.label + '-divider'} role="separator" className="menu-separator"/>, row] : row;
       })}
     </div>

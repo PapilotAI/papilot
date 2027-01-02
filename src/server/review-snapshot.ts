@@ -5,6 +5,7 @@ import type { ReviewSnapshot } from './ai-review.ts';
 interface Job {
   pdf: string;
   key?: string;
+  frontPages?: number;
   resolve: (snapshot: ReviewSnapshot) => void;
   reject: (error: Error) => void;
 }
@@ -18,12 +19,22 @@ export class ReviewSnapshots {
   private stopping?: Promise<void>;
   get busy() { return Boolean(this.current || this.queue.length); }
 
-  run(pdf: string, key?: string): Promise<ReviewSnapshot> {
+  run(pdf: string, key?: string, frontPages?: number, signal?: AbortSignal): Promise<ReviewSnapshot> {
     if (this.stopped) return Promise.reject(new Error('PDF review preparation was stopped.'));
-    return new Promise((resolve, reject) => {
-      this.queue.push({ pdf, key, resolve, reject });
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    let cancel: () => void;
+    return new Promise<ReviewSnapshot>((resolve, reject) => {
+      const job = { pdf, key, frontPages, resolve, reject };
+      cancel = () => {
+        const index = this.queue.indexOf(job);
+        if (index >= 0) this.queue.splice(index, 1);
+        if (this.current?.job === job) void this.current.worker.terminate();
+        reject(signal?.reason);
+      };
+      signal?.addEventListener('abort', cancel);
+      this.queue.push(job);
       this.next();
-    });
+    }).finally(() => signal?.removeEventListener('abort', cancel));
   }
 
   private next() {
@@ -34,7 +45,7 @@ export class ReviewSnapshots {
     try {
       worker = new Worker(new URL('./review-snapshot-worker.mjs', import.meta.url), {
         // Do not inherit watch/test/inspect flags or depend on a parent's loader.
-        execArgv: [], workerData: { pdf: job.pdf, key: job.key, engine: ENGINE },
+        execArgv: [], workerData: { pdf: job.pdf, key: job.key, frontPages: job.frontPages, engine: ENGINE },
       });
     } catch (error) { job.reject(error as Error); this.next(); return; }
     this.current = { worker, job };

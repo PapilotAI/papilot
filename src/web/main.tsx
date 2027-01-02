@@ -64,7 +64,9 @@ import { ConnectSignInGate, type ConnectSessionBootstrap } from './connect/sign-
 import { NewPaperDialog } from './new-paper-dialog.tsx';
 import { CompileButton } from './compile-button.tsx';
 import { ProblemsButton, fixRequest, type ProblemsHandle } from './build-problems.tsx';
-import { type SourceJump, useSourceEdit } from './source-panel.tsx';
+import { addLibraryCitation, type SourceJump, useSourceEdit } from './source-panel.tsx';
+import type { CitationSuggestion, LibraryCitationLocation, LibraryReport, LibraryWorkTarget } from '../shared.ts';
+import { removeEvidence } from './library-evidence.tsx';
 import type { OpenSource, ReviewChanges } from '../../engine/src/web/review-events.ts';
 import { useTheme } from './theme.tsx';
 import { SettingsDialog, type SettingsInitialPage } from './settings.tsx';
@@ -99,6 +101,9 @@ import { VersionHistory, type HistorySelection } from './git-history.tsx';
 import { HistoryComparison } from './history-comparison.tsx';
 import type { GitHistory, GitPdfComparison, GitVersion, GitVersionDetail } from '../shared.ts';
 import { citeRequest, LibraryPanel, problemCount, useLibrary, type LibraryFocus } from './library-panel.tsx';
+import { LibraryPage, type WorkDestination } from './library-page.tsx';
+import { fileDrop, importPdfs } from './library-import.tsx';
+import type { LibraryRequest } from './library-reader.tsx';
 import { errorText, locale, t, tn, useLanguage } from './i18n.ts';
 import { notificationState, notify, notifying, subscribeNotifications, taskAlerts } from './notifications.ts';
 import { Markdown } from './markdown.tsx';
@@ -133,7 +138,7 @@ import { isPointerActivatedClick, PendingSidebarMutations, switchArchiveView, us
 import { afterArchive, canRestoreUndoFocus, sameNavigation, SidebarUndoNotice, type SidebarNavigation, type SidebarUndoItem } from './sidebar-undo-notice.tsx';
 import { NoteResultsCache, TaskPrefetcher, TimelineCacheStore, noteResultsCacheKey, type TimelineApplyResult } from './task-prefetch.ts';
 import { setPresence } from './overleaf-presence.ts';
-import type { OutlineItem, PdfHandle, PdfHistoryActions, Rect } from './pdf-view.tsx';
+import type { OutlineItem, PdfHandle, PdfHistoryActions, PdfTarget, Rect } from './pdf-view.tsx';
 import './style.css';
 import './markdown-rich.css';
 import './note-controls.css';
@@ -155,6 +160,7 @@ async function api<T = any>(route: string, body?: unknown, signal?: AbortSignal,
   if (import.meta.env.MODE === 'playground') return (await import('./playground/api.ts')).playgroundApi<T>(route, body, signal);
   return requestApi<T>(route, token, body, signal, priority, method);
 }
+const requestLibrary: LibraryRequest = (route, { body, signal, method } = {}) => api(route, body, signal, undefined, undefined, method);
 connectStamps(api);
 const refreshUsage: RefreshUsage = async agent => import.meta.env.MODE === 'playground' ? null : (await api(`/runtime/${agent}/usage`, {})).usage;
 connectIndirectChanges(api);
@@ -172,6 +178,7 @@ const zoteroApi: ZoteroApi = {
   connect: key => api<ZoteroStatus>('/library/zotero/account', { key }),
   disconnect: () => api<ZoteroStatus>('/library/zotero/account/remove', {}),
   use: use => api<ZoteroStatus>('/library/zotero/use', { use }),
+  import: libraries => requestLibrary<ZoteroStatus>('/library/zotero/import', { method: 'PUT', body: { libraries } }),
   locate: dataDir => api<ZoteroStatus>('/library/zotero/location', { dataDir }),
   openalexLoad: (refresh, signal) => api<OpenAlexStatus>(`/library/openalex${refresh ? '?refresh=1' : ''}`, undefined, signal),
   openalexConnect: key => api<OpenAlexStatus>('/library/openalex/key', { key }),
@@ -975,13 +982,15 @@ type ManuscriptHandle = NotesHandle & { showDocument: () => void; show: (note: A
 // The manuscript's pages: its PDF, or its uncommitted changes. New task and
 // the source editor are panels beside it (panel-groups.tsx), which the page
 // owns so that they stay while a task is open.
-function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, showsChecks = false, onOpenTask, returnedPlace, onPlaceShown, notesRequest, navigationGuard, project, data, error, setView, region, setRegion, active, setActive, actions, importNotes, tools, share, panelControls, navigation, onGit, writer, reportError, onFixProblems, diagnoseBuild, pdf, docView, source, problems, review, modeRef, showPanel }: { returnedPlace?: string; onPlaceShown: (id: string) => void; notesRequest?: number; navigationGuard: React.Ref<ManuscriptHandle>; onFixProblems?: (request: string) => void; diagnoseBuild?: (failureId: string) => Promise<BuildRepairResult>; navigation?: React.ReactNode; tools?: React.ReactNode; share?: React.ReactNode; panelControls?: React.ReactNode; onGit: (status: GitStatus) => void; writer?: CommitMessageChoice; reportError: (error: unknown) => void; project: Project; data: Manuscript | null; error: string; setView: (view: ManuscriptPanel) => void; region: boolean; setRegion: (on: boolean) => void; active: string; setActive: (id: string) => void; actions: NoteActions; importNotes?: NotesImportAction; onOpenTask: (id: string) => void; evidenceActions?: EvidenceActions; evidenceFocus?: { id: string; at: number } | null; onEvidenceShown?: () => void; showsChecks?: boolean;
+function ManuscriptView({ initialTarget, visibleChecks, evidenceActions, evidenceFocus, onEvidenceShown, onOpenTask, returnedPlace, onPlaceShown, notesRequest, navigationGuard, project, data, error, setView, region, setRegion, active, setActive, actions, importNotes, tools, share, panelControls, navigation, onGit, writer, reportError, onFixProblems, diagnoseBuild, pdf, docView, source, problems, review, modeRef, showPanel }: { returnedPlace?: string; onPlaceShown: (id: string) => void; notesRequest?: number; navigationGuard: React.Ref<ManuscriptHandle>; onFixProblems?: (request: string) => void; diagnoseBuild?: (failureId: string) => Promise<BuildRepairResult>; navigation?: React.ReactNode; tools?: React.ReactNode; share?: React.ReactNode; panelControls?: React.ReactNode; onGit: (status: GitStatus) => void; writer?: CommitMessageChoice; reportError: (error: unknown) => void; project: Project; data: Manuscript | null; error: string; setView: (view: ManuscriptPanel) => void; region: boolean; setRegion: (on: boolean) => void; active: string; setActive: (id: string) => void; actions: NoteActions; importNotes?: NotesImportAction; onOpenTask: (id: string) => void; evidenceActions?: EvidenceActions; evidenceFocus?: { id: string; at: number } | null; onEvidenceShown?: () => void;
+  initialTarget?: PdfTarget;
+  visibleChecks: string;
   pdf: React.RefObject<PdfHandle | null>; docView: React.RefObject<DocumentViewHandle | null>; source: ReturnType<typeof useSourceEdit>; problems: React.RefObject<ProblemsHandle | null>; review: React.RefObject<ReviewSources | null>; modeRef: React.RefObject<PdfMode>;
   /** Brings New task or the source editor forward, wherever it is. */
   showPanel: (panel: 'task' | 'source', focus?: boolean) => void }) {
   const build = data?.build, notes = data?.annotations || [], git = data?.git;
-  // Marks are read only while a citation check of this paper is shown in it.
-  const evidence = useEvidenceMarks(project.id, build?.key, api, !isPlayground && showsChecks);
+  // The author's evidence can be present even without a citation check.
+  const evidence = useEvidenceMarks(project.id, build?.key, api, visibleChecks, !isPlayground);
   // A sentence shown from a cited work's PDF, once per request as soon as
   // its mark is known: the PDF on screen at its place, and its card open.
   const [shownEvidence, setShownEvidence] = useState<{ id: string; at: number } | undefined>(undefined);
@@ -1057,7 +1066,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     return undefined;
   }
   // PDF or Changes stays as the author left it when they come back to the paper.
-  const [mode, showMode] = useState<PdfMode>(() => !isPlayground && readPlace('mode:' + project.id) === 'changes' ? 'changes' : 'pdf'), [committing, setCommitting] = useState(false);
+  const [mode, showMode] = useState<PdfMode>(() => !initialTarget && !isPlayground && readPlace('mode:' + project.id) === 'changes' ? 'changes' : 'pdf'), [committing, setCommitting] = useState(false);
   const setMode = (value: PdfMode) => {
     if (isPlayground && value === 'changes') { window.dispatchEvent(new CustomEvent('papilot:playground-open', { detail: 'example-clarity' })); return; }
     showMode(value); savePlace('mode:' + project.id, value); };
@@ -1126,6 +1135,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
           onSource={isPhone ? undefined : lines => { showPanel('source'); source.reveal(build.document!, lines, []); }}/>
         : build?.key ? <Suspense fallback={<div className="review-loading"><p role="status">{t('Opening the PDF…')}</p></div>}><PdfView key={place} ref={attachPdf} place={place} pdfKey={build.key} url={typstLiveUrl ?? pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${build.key}`)} words={typstLiveUrl ? undefined : wordAsset(`/api/projects/${project.id}/manuscript/words?key=${build.key}`)} keyedNotes revealNote={returnedPlace} onNoteShown={onPlaceShown} notes={numbered} active={active} region={region} setRegion={setRegion} group={actions.group} onGroupChange={actions.setGroup} markingDisabled={actions.sending}
           inFlightMarks={data?.inFlightMarks} onOpenTask={onOpenTask} margin={evidence.length && evidenceActions ? page => <PaperEvidence marks={evidence.filter(mark => mark.page === page)} actions={evidenceActions} focus={shownEvidence}/> : undefined}
+          initialTarget={initialTarget}
           anchorApi={(action, body) => api(`/projects/${project.id}/manuscript/anchors${action === 'resolve' ? '/resolve' : ''}`, body)}
           history={actions.history} noteActions={pdfNoteActions(actions)} onDeselect={() => setActive('')} onNavigate={source.cancelForwardSearch}
           onCreate={actions.add} onSelect={async note => { if (await closeReadingNotes()) setActive(note.id); }} outline={outline} section={section} onOutline={setOutline} onSection={setSection} lead={switcher} tools={pdfTools}
@@ -1469,8 +1479,10 @@ function App() {
   const [overleafOpen, setOverleafOpen] = useState(false);
   const [manuscriptView, setManuscriptView] = useState<ManuscriptPanel>(() => window.matchMedia('(max-width: 680px)').matches ? 'pdf' : 'task');
   const manuscriptNavigationGuard = useRef<ManuscriptHandle>(null);
+  const readerNavigationGuard = useRef<() => boolean>(null);
   const [libraryRequest, setLibraryRequest] = useState(0);
   // A citation check's quote, opened from the paper's PDF: the Library shows the cited work's PDF there.
+  const [destination, setDestination] = useState<WorkDestination>();
   const [libraryFocus, setLibraryFocus] = useState<LibraryFocus | null>(null);
   // A paper's sentence shown from a cited work's PDF, back in the paper.
   const [evidenceFocus, setEvidenceFocus] = useState<{ id: string; at: number } | null>(null);
@@ -1488,18 +1500,37 @@ function App() {
       const runtime = choice && runtimes[choice.agent];
       if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
       if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
+      const approved = readerNavigationGuard.current;
+      if (approved && !approved()) return;
       await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
       sidebarMutations.register({ taskId: id, created: true }).confirm();
       await refresh(true);
-      if (switchContext.current === context) { setSelected(id); setSidebar(false); }
+      if (switchContext.current === context && navigate({ task: id }, approved)) setSidebar(false);
     } catch (error) {
       if (switchContext.current === context) reportError(error);
     }
   };
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
-  const [page, setPage] = useState<SidebarNavigation['page']>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
+  const [page, setPage] = useState<SidebarNavigation['page']>(() => {
+    const saved = browserStorage.getItem('papilot:page');
+    return saved === 'git' || saved === 'library' ? saved : 'manuscript';
+  });
   useEffect(() => { browserStorage.setItem('papilot:page', page); }, [page]);
+  // Check at the point of navigation, including async completions, native
+  // commands and shortcuts. An approval before a write covers only that draft.
+  const navigate = useCallback((next: { page?: typeof page; task?: string; project?: string }, approved?: (() => boolean) | null) => {
+    const guard = readerNavigationGuard.current;
+    if (guard && guard !== approved && !guard()) return false;
+    if (next.project !== undefined && next.task === '') switchProject(next.project);
+    else {
+      if (next.project !== undefined) setProjectId(next.project);
+      if (next.task !== undefined) setSelected(next.task);
+    }
+    if (next.page !== undefined) setPage(next.page);
+    return true;
+  }, []);
+  const openManuscript = () => navigate({ page: 'manuscript', task: '' });
   const [region, setRegion] = useState(false);
   const [activeNote, setActiveNote] = useState('');
   const lastReturned = useRef(new Map<string, Annotation>());
@@ -1753,7 +1784,7 @@ function App() {
           }
         }
         // Tell the author what changed while they were in another tab or app.
-        if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
+        if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { if (navigate({ task: id })) { setSidebar(false); setSettings(false); } });
         for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineStore.delete(id); noteResultsCache.delete(id); taskPrefetcher.forget(id); browserStorage.removeItem('papilot:draft:' + id); browserStorage.removeItem('papilot:draft-skill:' + id); clearTaskStashStorage(id); clearTaskPastedStorage(id); clearTaskVisitStorage(id); }
         setDeleteTarget(current => current && !next.tasks.some(t => t.id === current.id) ? null : current);
         setEditingPaper(current => current && !next.projects.some(p => p.id === current.id) ? null : current);
@@ -1888,7 +1919,13 @@ function App() {
   const taskRequests = useMemo(() => state?.requests.filter(r => r.taskId === selected) || [], [state?.requests, selected]);
   if (task && !composers.current.has(task.id)) composers.current.set(task.id, new ComposerDraft('papilot:draft:' + task.id, browserStorage, uuid));
   const fullPdfUrl = task?.status !== 'deleting' && task?.review?.round ? pdfAsset(`/api/tasks/${task.id}/pdf?round=${task.review.round}`) : '';
-  const project = state?.projects.find(p => p.id === (task?.projectId || projectId)) || state?.projects[0];
+  // Another window can remove the paper while a PDF is open in its
+  // References. The PDF and its notes stay in the library, so keep the reader
+  // until the author closes it, without the paper's own pages and actions.
+  const [readingPaper, setReadingPaper] = useState<Project>();
+  const listedPaper = state?.projects.find(p => p.id === (task?.projectId || projectId));
+  const paperRemoved = !listedPaper && page === 'references' && readingPaper?.id === projectId;
+  const project = listedPaper || (paperRemoved ? readingPaper : state?.projects[0]);
   const currentProjectRef = useRef(project?.id); currentProjectRef.current = project?.id;
   // Keep the last visited conversation for this paper when navigation clears
   // selected. Resolve its live agent from the snapshot, never another paper's.
@@ -1939,7 +1976,7 @@ function App() {
   const onboardingOpen = onboardingState !== 'idle' && Boolean(state) && !state?.host && !isPlayground;
   // Older backends do not report this capability.
   const gitAvailable = Boolean(state) && state?.gitAvailable !== false;
-  const canSearch = Boolean(project && gitAvailable && !project.origin && !isPlayground && !onboardingOpen);
+  const canSearch = Boolean(project && !paperRemoved && gitAvailable && !project.origin && !isPlayground && !onboardingOpen);
   const deferDefaultAgent = onboardingState === 'first-run' || Boolean(pendingFirstRunDecision?.showWizard);
   function finishOnboarding() {
     markOnboardingSeen();
@@ -2047,12 +2084,15 @@ function App() {
     try {
       const path = folder ?? await chooseDirectory();
       if (!path) return;
+      const approved = readerNavigationGuard.current;
+      if (approved && !approved()) return;
       setModal(null); setCreatePreset(null); setOpeningFolder(true); setError('');
       const opened = await api<{ project: Project } | { name: string; candidates: string[] }>('/projects/open', { path, ...(main ? { main } : {}) });
       if ('candidates' in opened) { setMainChoice({ path, ...opened }); return; }
       // Select the paper once the state lists it; an unknown ID falls back to the first paper.
       await refresh(true);
-      setMainChoice(null); switchProject(opened.project.id); setSidebar(false);
+      setMainChoice(null);
+      if (navigate({ project: opened.project.id, task: '', page: 'manuscript' }, approved)) setSidebar(false);
     } catch (failure) { if (main) throw failure; setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { folderRequest.current = false; setOpeningFolder(false); }
   }
@@ -2080,7 +2120,7 @@ function App() {
     if (!pendingOpenTaskId) return;
     const resolution = resolvePendingOpenTask(pendingOpenTaskId, state?.tasks);
     if (resolution.status === 'wait') return;
-    if (resolution.status === 'open') {
+    if (resolution.status === 'open' && (readerNavigationGuard.current?.() ?? true)) {
       if (resolution.projectId) setProjectId(resolution.projectId);
       setSelectedState(resolution.taskId);
       setSidebar(false);
@@ -2658,7 +2698,22 @@ function App() {
   useEffect(() => { if (state?.gitAvailable === false) setPage(current => current === 'git' ? 'manuscript' : current); }, [state?.gitAvailable]);
   const manuscriptOpen = !task && Boolean(project) && (page === 'manuscript' || page === 'git' && !gitAvailable);
   useEffect(() => { if (!manuscriptOpen) setLibraryRequest(0); }, [manuscriptOpen]);
-  const libraryOpen = !task && Boolean(project) && page === 'library';
+  const referencesOpen = !task && Boolean(project) && page === 'references';
+  const libraryOpen = !task && page === 'library';
+  const [referenceTags, setReferenceTags] = useState<HTMLElement | null>(null);
+  const [librarySidebar, setLibrarySidebar] = useState<HTMLElement | null>(null);
+  // Papers in the sidebar's switch returns to where the author left them.
+  const papersPlace = useRef<{ task: string; page: typeof page }>({ task: '', page: 'manuscript' });
+  useEffect(() => { if (!libraryOpen) papersPlace.current = { task: task?.id ?? '', page: page === 'library' ? 'manuscript' : page }; }, [libraryOpen, task?.id, page]);
+  function openPapers() {
+    const last = papersPlace.current;
+    const kept = state?.tasks.some(item => item.id === last.task && item.projectId === project?.id && item.status !== 'deleting');
+    if (libraryOpen) {
+      if (!navigate({ task: kept ? last.task : '', page: last.page })) return;
+      setDestination(undefined);
+    }
+    setSidebar(false);
+  }
   const gitOpen = !task && Boolean(project) && page === 'git' && gitAvailable;
   const [comparison, setComparison] = useState<{ projectId: string; version: GitVersion } | null>(null);
   const comparing = gitOpen && comparison?.projectId === project?.id ? comparison : null;
@@ -2672,23 +2727,26 @@ function App() {
     try {
       const request = ++switchRequest.current, context = switchContext.current;
       const returned = !id && project && lastReturned.current.get(project.id);
-      if (!returned && id === (task?.id ?? (manuscriptOpen ? '' : null))) { setSidebar(false); return; }
+      if (!returned && id === (task?.id ?? (manuscriptOpen ? '' : null))) { setSidebar(false); return true; }
       if (!await saveManuscriptNotes()) return;
       // A later shortcut or mouse navigation supersedes a slow note save.
       if (request !== switchRequest.current || context !== switchContext.current) return;
       // Saving a note can take time; recheck the destination before navigating.
       if (id && !snapshotRef.current?.tasks.some(next => next.id === id && next.projectId === project?.id && next.status !== 'deleting' && (openReview || allowArchived || !next.archivedAt))) return;
+      const approved = readerNavigationGuard.current;
+      if (approved && !approved()) return;
+      if (returned && project && returned.document && returned.document !== manuscriptDocument(manuscriptData.data)) {
+        await api(`/projects/${project.id}/document`, { annotation: returned.id });
+        if (request !== switchRequest.current || context !== switchContext.current) return;
+        await loadManuscript(project.id);
+        if (request !== switchRequest.current || context !== switchContext.current) return;
+      }
+      if (!navigate({ task: id, page: 'manuscript' }, approved)) return;
       if (returned && project) {
-        if (returned.document && returned.document !== manuscriptDocument(manuscriptData.data)) {
-          await api(`/projects/${project.id}/document`, { annotation: returned.id });
-          if (request !== switchRequest.current || context !== switchContext.current) return;
-          await loadManuscript(project.id);
-          if (request !== switchRequest.current || context !== switchContext.current) return;
-        }
         if (lastReturned.current.get(project.id) === returned) lastReturned.current.delete(project.id);
         setReturnedPlace(returned.id); setActiveNote(returned.id); setManuscriptView('pdf');
       } else setReturnedPlace('');
-      setSelected(id); setPage('manuscript'); setRegion(false); setSidebar(false); setTaskSearch('');
+      setRegion(false); setSidebar(false); setTaskSearch('');
       if (!id && mobile) setManuscriptView('pdf');
       if (openReview) { setMobileTab('review'); if (panels.filled) panels.setFilled(null); }
       return true;
@@ -2700,19 +2758,29 @@ function App() {
     if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return false;
     return !taskNotes.current || await taskNotes.current.save();
   }
+  async function openLiterature(next: 'library' | 'references', target?: WorkDestination, evidence?: LibraryFocus) {
+    if (isPlayground) { requestPlaygroundDownload(); return; }
+    if (!target && !evidence && (next === 'library' ? libraryOpen : referencesOpen)) { setSidebar(false); return; }
+    const request = ++switchRequest.current, context = switchContext.current;
+    if (!await saveManuscriptNotes() || request !== switchRequest.current || context !== switchContext.current) return;
+    if (!navigate({ page: next, task: '', project: next === 'references' ? target?.paper.id : undefined })) return;
+    setDestination(target); setLibraryFocus(evidence ?? null);
+    setRegion(false); setSidebar(false);
+  }
   async function openGit() {
     if (!gitAvailable) return;
     const request = ++switchRequest.current, context = switchContext.current;
     if (!await saveManuscriptNotes()) return;
     if (request !== switchRequest.current || context !== switchContext.current) return;
     if (snapshotRef.current?.gitAvailable === false) return;
+    if (!navigate({ page: 'git', task: '' })) return;
     if (mobile && project) savePlace('git-view:' + project.id, 'changes');
-    setSelected(''); setPage('git'); setRegion(false); setSidebar(false);
+    setRegion(false); setSidebar(false);
   }
   async function openSetupGuide() {
     try {
       const request = ++switchRequest.current, context = switchContext.current;
-      if (!await saveManuscriptNotes()) {
+      if (!await saveManuscriptNotes() || (readerNavigationGuard.current && !readerNavigationGuard.current())) {
         setSettings(false);
         return;
       }
@@ -2876,8 +2944,32 @@ function App() {
   };
   const manuscriptData = manuscript.projectId === project?.id ? manuscript : { data: null, error: '' };
   const [openFile, setOpenFile] = useState<{ file: string; line?: number; hit?: ProjectSearchHit } | null>(null), [editingFile, setEditingFile] = useState<string | null>(null);
-  function openRepositoryFile(file: string, line?: number, hit?: ProjectSearchHit) {
-    setSelected(''); setPage('manuscript'); setSidebar(false); setOpenFile({ file, line, hit });
+  function openRepositoryFile(file: string, line?: number, hit?: ProjectSearchHit, paperId?: string) {
+    if (paperId && !state?.projects.some(paper => paper.id === paperId)) return;
+    if (!navigate({ page: 'manuscript', task: '', project: paperId })) return;
+    setSidebar(false); setOpenFile({ file, line, hit });
+  }
+  const [citation, setCitation] = useState<{ paperId: string; after: number; target: PdfTarget }>();
+  const citationTarget = citation && citation.paperId === project?.id ? citation : undefined;
+  // A build may have finished while the library was open. Don't let the
+  // cached PDF consume the jump before this visit's manuscript read returns.
+  const waitingForCitation = citationTarget && (manuscript.read ?? 0) <= citationTarget.after;
+  useEffect(() => {
+    if (!manuscriptOpen || !citationTarget) setCitation(undefined);
+  }, [manuscriptOpen, project?.id]);
+  function openCitation({ file, line, page }: LibraryCitationLocation, paperId: string) {
+    if (!page) return openRepositoryFile(file, line - 1, undefined, paperId);
+    if (!state?.projects.some(paper => paper.id === paperId) || !navigate({ page: 'manuscript', task: '', project: paperId })) return;
+    setSidebar(false); setRegion(false); setManuscriptView('pdf');
+    if (panels.filled) panels.setFilled(null);
+    setActiveNote(''); setReturnedPlace(''); setEvidenceFocus(null);
+    setManuscriptRefresh(value => value + 1);
+    setCitation({ paperId, after: manuscriptRequest.current, target: { page, async locate(key, signal) {
+      setCitation(undefined);
+      const query = new URLSearchParams({ key, file, start: String(line - 1), end: String(line), near: String(page - 1) });
+      const { place } = await api<{ place: SourcePlace | null }>(`/projects/${paperId}/manuscript/source/place?${query}`, undefined, signal);
+      return place;
+    } } });
   }
   async function compileDocument(file: string) {
     if (!project) return;
@@ -2885,29 +2977,71 @@ function App() {
       const request = ++switchRequest.current, context = switchContext.current;
       if (!await saveManuscriptNotes()) return;
       if (request !== switchRequest.current || context !== switchContext.current) return;
+      const approved = readerNavigationGuard.current;
+      if (approved && !approved()) return;
       await api(`/projects/${project.id}/document`, { main: file });
       if (request !== switchRequest.current || context !== switchContext.current) return;
-      setSelected(''); setPage('manuscript'); setSidebar(false);
+      if (!navigate({ page: 'manuscript', task: '' }, approved)) return;
+      setSidebar(false);
       window.dispatchEvent(new Event('papilot:manuscript'));
     } catch (error) { reportError(error); }
   }
   // The library reads the bibliography while it is open, again when
   // the working tree changes; the sidebar keeps its last count.
-  const library = useLibrary(project?.id || '', JSON.stringify(projectGit?.files?.map(file => [file.path, file.lines]) || []), api, libraryOpen);
+  const library = useLibrary(project?.id || '', JSON.stringify([paperRevision, state?.manuscriptRevision, projectGit?.files?.map(file => [file.path, file.lines])]), api, referencesOpen);
   const problems = problemCount(library.report);
   // An agent looks into the problems as a new task the author can edit first.
   const draftInvestigation = (text: string) => {
+    if (!openManuscript()) return;
     setNewDraft(current => current.trim() ? current.trimEnd() + '\n\n' + text : text);
     // New task comes forward among the panels, where the draft is.
-    setSelected(''); setPage('manuscript'); showManuscriptPanel('task'); setRegion(false);
+    showManuscriptPanel('task'); setRegion(false);
   };
   const attachBrowserResourceRef = useRef<(targetProjectId: string, capture: BrowserResourceCapture) => void>(() => {});
   const [browserPickerTriggers, setBrowserPickerTriggers] = useState<Record<string, number>>({});
   // What the paper's checked citations and suggestions do: a quote opens the
-  // cited work in the Library, a suggestion becomes a task draft or goes.
+  // cited work in References, a suggestion becomes a task draft or goes.
+  const withdrawEvidence = (id: string, key: string) => removeEvidence(requestLibrary, project!.id, id, key);
+  const expiredSuggestion = t('This suggestion no longer applies.');
+  useEffect(() => {
+    setError(current => current === expiredSuggestion ? '' : current);
+  }, [project?.id, project?.path, task?.id, page]);
+  const citeSuggestion = async (card: CitationSuggestion) => {
+    if (!project) return;
+    const context = switchContext.current, projectId = project.id;
+    const active = () => context === switchContext.current && currentProjectRef.current === projectId;
+    const stale = () => {
+      window.dispatchEvent(new Event(EVIDENCE_CHANGED));
+      setError(expiredSuggestion);
+    };
+    try {
+      // Recheck even a card that only prepares a draft. Its PDF or the
+      // sentence may have changed since the card opened.
+      const report = await api<LibraryReport>('/projects/' + encodeURIComponent(projectId) + '/library?online=0');
+      if (!active()) return;
+      const suggestion = report.suggestions.find(item => item.id === card.id && item.pdf === card.pdf);
+      if (!suggestion) return stale();
+      if (!suggestion.workId) return draftInvestigation(citeRequest(suggestion));
+      const target = await api<LibraryWorkTarget>('/library/works/' + encodeURIComponent(suggestion.workId) + '/bibliography?projectId=' + encodeURIComponent(projectId));
+      if (!active()) return;
+      const file = target.files[0] ?? target.existing[0]?.file;
+      if (!file) throw new Error(t('This paper has no writable .bib bibliography.'));
+      const cited = await addLibraryCitation(api, suggestion.workId, {
+        projectId, file, key: target.key, suggestion: { id: suggestion.id, pdf: suggestion.pdf },
+      });
+      if (!active()) return;
+      library.refresh();
+      draftInvestigation(citeRequest({ ...suggestion, key: cited.key }, cited.file));
+    } catch (failure) {
+      if (!active()) return;
+      const { code, status } = failure as { code?: string; status?: number };
+      if (code !== 'STALE_SUGGESTION' && status !== 404) throw failure;
+      stale();
+    }
+  };
   const evidenceActions: EvidenceActions = {
-    open: (target, evidence) => { setLibraryFocus({ entry: target.entry, hash: target.hash, evidence, at: Date.now() }); setSelected(''); setPage('library'); },
-    cite: suggestion => draftInvestigation(citeRequest(suggestion)),
+    open: (target, evidence) => void openLiterature('references', undefined, { ...target, evidence, at: Date.now() }),
+    cite: citeSuggestion, withdraw: withdrawEvidence,
     dismiss: suggestion => { void library.dismissSuggestion(suggestion.id).then(() => window.dispatchEvent(new Event(EVIDENCE_CHANGED))); },
   };
   // A note being saved shows its new text everywhere at once, over the saved
@@ -3280,7 +3414,7 @@ function App() {
   const manuscriptSource = useSourceEdit({ api, projectId: project?.id ?? '', build: shownManuscript?.build, head: shownManuscript?.git?.head?.hash ?? null, pdf: manuscriptPdf, liveFile: liveMarkdownFile, liveAll: liveTypstDoc,
     onDockBack: () => {
       if (task?.mode === 'citations' || (!task && !manuscriptOpen)) {
-        setSelected(''); setPage('manuscript');
+        if (!openManuscript()) return;
       }
       showManuscriptPanel('source');
     },
@@ -3288,7 +3422,8 @@ function App() {
       if (manuscriptProblems.current) { manuscriptProblems.current.open(); return; }
       // The tab stays while a task is open; the problems sit beside the
       // manuscript's Recompile, which comes back first.
-      void switchWorkspace('').then(() => {
+      void switchWorkspace('').then(opened => {
+        if (!opened) return;
         let tries = 0;
         const open = () => { if (manuscriptProblems.current) manuscriptProblems.current.open(); else if (++tries < 60) requestAnimationFrame(open); };
         requestAnimationFrame(open);
@@ -3362,7 +3497,7 @@ function App() {
     });
     const unsubReveal = api.onRevealTab(payload => {
       if (!alive || payload.projectId !== activeProjectId) return;
-      setPage(current => current === 'manuscript' ? current : 'manuscript');
+      if (!navigate({ page: 'manuscript' })) return;
       panelsRef.current.setHidden(false);
       panelsRef.current.reveal(browserTab(payload.tabId));
     });
@@ -3378,7 +3513,7 @@ function App() {
     });
     const unsubStartPicker = api.onStartPicker?.(payload => {
       if (!alive || payload.projectId !== activeProjectId || !payload.tabId) return;
-      setPage(current => current === 'manuscript' ? current : 'manuscript');
+      if (!navigate({ page: 'manuscript' })) return;
       panelsRef.current.setHidden(false);
       panelsRef.current.reveal(browserTab(payload.tabId));
       setBrowserPickerTriggers(current => ({ ...current, [payload.tabId]: (current[payload.tabId] ?? 0) + 1 }));
@@ -3452,7 +3587,8 @@ function App() {
   const taskNotes = useRef<NotesHandle>(null);
   function showManuscriptNote(note: Annotation) {
     if (!task && manuscriptOpen && manuscriptNavigationGuard.current) { manuscriptNavigationGuard.current.show(note); return; }
-    setSelected(''); setPage('manuscript'); setManuscriptView('pdf'); setReturnedPlace(note.id); setActiveNote(note.id);
+    if (!openManuscript()) return;
+    setManuscriptView('pdf'); setReturnedPlace(note.id); setActiveNote(note.id);
   }
   // Opening a task brings its chat forward in the preview slot, replacing any
   // previous preview rather than piling up tabs; interacting with or keeping
@@ -3863,7 +3999,7 @@ function App() {
       {alone && item.mode !== 'review' && ['failed', 'interrupted'].includes(item.status) && <button type="button" className="button secondary compact" disabled={busy} aria-busy={busy} onClick={() => void action('/tasks/' + item.id + '/publish')}><Icon name="diff" size={14}/>{item.review?.round ? t('Regenerate PDF comparison') : t('Generate PDF comparison')}</button>}
     </div> : null;
   };
-  const openTask = (id: string) => { setSelected(id); setSidebar(false); };
+  const openTask = (id: string) => { if (navigate({ task: id })) setSidebar(false); };
   const handleForkedTask = (forked: Task, prefill?: { text: string; skillId: string | null }) => {
     markUserAction(forked.id);
     acceptSavedTask(forked);
@@ -3872,9 +4008,7 @@ function App() {
       if (prefill.skillId) browserStorage.setItem('papilot:draft-skill:' + forked.id, prefill.skillId);
       else browserStorage.removeItem('papilot:draft-skill:' + forked.id);
     }
-    setProjectId(forked.projectId);
-    setSelected(forked.id);
-    setPage('manuscript');
+    if (!navigate({ project: forked.projectId, task: forked.id, page: 'manuscript' })) return;
     setSidebar(false);
     void refresh(true);
   };
@@ -3897,14 +4031,11 @@ function App() {
     if (appliedMessageLinkSeq.current === pendingMessageLink.seq) return;
     appliedMessageLinkSeq.current = pendingMessageLink.seq;
     const target = state.tasks.find(candidate => candidate.id === pendingMessageLink.taskId && candidate.status !== 'deleting');
-    if (!target) {
+    if (!target || !navigate({ project: target.projectId, task: target.id, page: 'manuscript' })) {
       clearMessageLinkHash();
       setPendingMessageLink(current => current?.seq === pendingMessageLink.seq ? null : current);
       return;
     }
-    setProjectId(target.projectId);
-    setSelected(target.id);
-    setPage('manuscript');
     setSidebar(false);
     if (target.mode === 'citations') {
       clearMessageLinkHash();
@@ -4065,7 +4196,7 @@ function App() {
     const browserApi = window.papilotDesktop?.browser;
     const targetProjectId = activeProjectIdRef.current;
     if (!targetProjectId || !browserApi) return;
-    if (url && page !== 'manuscript') setPage('manuscript');
+    if (url && page !== 'manuscript' && !navigate({ page: 'manuscript' })) return;
     panelsRef.current.setHidden(false);
     try {
       const created = await browserApi.createTab(targetProjectId, url ? { url } : undefined);
@@ -4111,7 +4242,7 @@ function App() {
     const safeUrl = safeHttpUrl(resource.url);
     if (desktopBrowser && project) {
       if (resource.tabId && currentBrowserTabs.some(tab => tab.tabId === resource.tabId)) {
-        if (page !== 'manuscript') setPage('manuscript');
+        if (page !== 'manuscript' && !navigate({ page: 'manuscript' })) return;
         panels.setHidden(false);
         panels.reveal(browserTab(resource.tabId));
         return;
@@ -4146,14 +4277,16 @@ function App() {
       return;
     }
 
+    const revealTask = !isPanelTabVisible(NEW_TASK);
+    if (revealTask && !openManuscript()) return;
     if (newSkill?.output === 'annotations') setNewSkill(null);
     const targetDraft = getBrowserResourceDraft(`papilot:browser-resources:new:${targetProjectId}`, browserStorage);
     void targetDraft.add(capture.resource, capture.pngData ? { pngData: capture.pngData, pngFilename: capture.pngFilename, upload } : undefined);
     if (capture.instruction) {
       setNewDraft(current => current.trim() ? current : capture.instruction!);
     }
-    if (!isPanelTabVisible(NEW_TASK)) {
-      setSelected(''); setPage('manuscript'); showManuscriptPanel('task'); setRegion(false);
+    if (revealTask) {
+      showManuscriptPanel('task'); setRegion(false);
     }
   };
   attachBrowserResourceRef.current = attachBrowserResource;
@@ -4217,7 +4350,7 @@ function App() {
               return next;
             });
           }}
-          onOpenLibrary={() => { setSelected(''); setPage('library'); }}
+          onOpenLibrary={() => void openLiterature('references')}
           onAttachResource={stableAttachBrowserResource}
           pickerTrigger={browserPickerTriggers[item.tabId] ?? 0}
         />,
@@ -4252,14 +4385,20 @@ function App() {
     if (query !== undefined) searchPlaces.current.set(project.id, { query });
     setPalette('files');
   }
-  const repositoryFiles = project && gitAvailable && !project.origin
+  const repositoryFiles = project && !paperRemoved && gitAvailable && !project.origin
     ? <RepositoryFilesMenu key={project.id} api={api} projectId={project.id} version={`${manuscriptData.data?.build?.tree}:${manuscriptData.data?.build?.document}:${manuscriptData.data?.build?.key}`} shownDocument={manuscriptData.data?.build?.document ?? manuscriptData.data?.document} editing={manuscriptOpen ? editingFile : null} canReveal={!isPlayground && (nativeFolders || ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))} onSearch={canSearch ? searchProjectFiles : undefined} onOpen={openRepositoryFile} onCompile={compileDocument} onChanged={() => window.dispatchEvent(new Event('papilot:manuscript'))}/>
     : null;
   const buildProblemCount = shownManuscript?.build?.problems
     ? shownManuscript.build.problems.errors + shownManuscript.build.problems.warnings
     : 0;
+  function selectProject(id: string) {
+    const next = state?.projects.find(item => item.id === id);
+    if (!next) return;
+    const returnToPaper = libraryOpen || (referencesOpen && next.origin);
+    if (navigate({ project: id, task: '', page: returnToPaper ? 'manuscript' : undefined })) setSidebar(false);
+  }
   const { rootGroups: paletteRootGroups, searchOnlyGroups: paletteSearchGroups } = useWorkspaceCommands({
-    project,
+    project: paperRemoved ? undefined : project,
     projects: state?.projects || [],
     singlePaper: Boolean(state?.singlePaper),
     singleAgent: Boolean(state?.allowedAgents?.length === 1),
@@ -4299,17 +4438,15 @@ function App() {
     shortPath,
     formatAgo: ago,
     onNewTask: () => {
-      setSelected('');
-      setPage('manuscript');
+      if (!openManuscript()) return;
       showManuscriptPanel('task');
       setRegion(false);
       setSidebar(false);
       requestAnimationFrame(() => newTaskInput.current?.focus());
     },
     onSelectSkill: skill => {
+      if (!openManuscript()) return;
       setNewSkill(skill);
-      setSelected('');
-      setPage('manuscript');
       showManuscriptPanel('task');
       setRegion(false);
       setSidebar(false);
@@ -4326,8 +4463,7 @@ function App() {
         return;
       }
       if (manuscriptSource.tab) {
-        setSelected('');
-        setPage('manuscript');
+        if (!openManuscript()) return;
         showManuscriptPanel('source', true);
         return;
       }
@@ -4337,8 +4473,7 @@ function App() {
     onCompileManuscript: () => {
       if (!project) return;
       if (page !== 'manuscript') {
-        setSelected('');
-        setPage('manuscript');
+        if (!openManuscript()) return;
         setSidebar(false);
       }
       void loadManuscript(project.id, true);
@@ -4348,7 +4483,8 @@ function App() {
         manuscriptProblems.current.open();
         return;
       }
-      void switchWorkspace('').then(() => {
+      void switchWorkspace('').then(opened => {
+        if (!opened) return;
         let tries = 0;
         const open = () => {
           if (manuscriptProblems.current) manuscriptProblems.current.open();
@@ -4359,7 +4495,7 @@ function App() {
     },
     onOpenMyNotes: () => {
       if (!manuscriptOpen) {
-        void switchWorkspace('').then(() => setLibraryRequest(value => value + 1));
+        void switchWorkspace('').then(opened => { if (opened) setLibraryRequest(value => value + 1); });
       } else {
         setLibraryRequest(value => value + 1);
       }
@@ -4371,12 +4507,8 @@ function App() {
     onRegenerateReview: () => {
       if (task) void action('/tasks/' + task.id + '/publish');
     },
-    onOpenLibrary: () => {
-      if (isPlayground) { requestPlaygroundDownload(); return; }
-      setSelected('');
-      setPage('library');
-      setSidebar(false);
-    },
+    onOpenLibrary: () => void openLiterature('library'),
+    onOpenReferences: () => void openLiterature('references'),
     onOpenGit: () => {
       void openGit();
     },
@@ -4418,8 +4550,7 @@ function App() {
         const anyVisible = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
           .some(btn => btn.isConnected && btn.offsetParent !== null);
         if (anyVisible) return;
-        setSelected('');
-        setPage('manuscript');
+        if (!openManuscript()) return;
         showManuscriptPanel('task');
         requestAnimationFrame(() => {
           const btn = document.querySelector<HTMLButtonElement>('.new-task-panel [data-agent-picker-composer="true"]:not(:disabled)');
@@ -4444,8 +4575,8 @@ function App() {
     onDeleteTask: row => { setDeleteTarget(row); },
     onPauseTask: row => { void action('/tasks/' + row.id + '/interrupt'); },
     onSelectProject: id => {
-      if (id !== project?.id) switchProject(id);
-      setSidebar(false);
+      if (id !== project?.id) selectProject(id);
+      else setSidebar(false);
     },
     onCreateDocument: createProject,
     onBrowseTemplates: browseTemplates,
@@ -4486,50 +4617,46 @@ function App() {
     return fresh;
   }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineStore.get(task.id) || [] : []} {...noteResultRequests} openReview={() => { showReview(); }} openChat={() => { showChat(); }}><div className={'app-shell' + (sidebarCollapsed ? ' sidebar-collapsed' : '') + (onboardingOpen ? ' is-onboarding' : '')}>
     <DesktopWindowChrome/>
-    {project && !onboardingOpen && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
+    {project && !paperRemoved && !onboardingOpen && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
       onSelect={id => void switchWorkspace(id)}/>}
     {!onboardingOpen && <aside ref={sidebarRef} data-undo-scope="none" role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper || e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
-      {state?.host?.homeUrl ? <>
-        <div className="sidebar-header has-host-nav">
-          <a href={state.host.homeUrl} className="host-home-link host-brand-link" aria-label={t('All projects')} title={t('All projects')}><Icon name="arrowLeft" size={14}/><PapilotMark size={16} className="brand-mark"/><span>{t('All projects')}</span></a>
-          <button className="icon-button" aria-label={t('Hide task list')} title={t('Hide task list')} onClick={hideSidebar}><Icon name={narrow ? 'close' : 'sidebar'} size={18}/></button>
-        </div>
-        {state.projects.length > 0 && project && <div className="sidebar-paper-bar">
-          {state.singlePaper
-            ? <button type="button" className="project-switcher single-paper-title" aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
-            : <ActionMenu label={t('Document: {name}', { name: project.name })} title={false} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
-              ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => switchProject(p.id), edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
-              { label: t('New document…'), icon: 'plus', divider: true, select: createProject },
-              { label: t('Import or open'), icon: 'download', select: importProject },
-              ...((canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
-            ]}><span className="project-switcher-name">{project.name}</span><Icon name="chevronDown" size={13}/></ActionMenu>}
-          {repositoryFiles}
-        </div>}
-      </> : <div className="sidebar-header">
-        {state?.projects.length && project ? state.singlePaper ? <button type="button" className="project-switcher single-paper-title" aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
+      <div className={'sidebar-header' + (state?.host?.homeUrl ? ' has-host-nav' : '')}>
+        {state?.host?.homeUrl && <a href={state.host.homeUrl} className="host-home-link host-brand-link" aria-label={t('All projects')} title={t('All projects')}><Icon name="arrowLeft" size={14}/><PapilotMark size={16} className="brand-mark"/><span>{t('All projects')}</span></a>}
+        <button className="icon-button" aria-label={t('Hide task list')} title={t('Hide task list')} onClick={hideSidebar}><Icon name={narrow ? 'close' : 'sidebar'} size={18}/></button>
+      </div>
+      {/* The library belongs to every paper, so it stands beside them with a sidebar of its own. */}
+      <div className="view-selector sidebar-switch" role="group" aria-label={t('Papers and library')}>
+        <button type="button" className="papers-link" aria-pressed={!libraryOpen} onClick={openPapers}><Icon name="paper" size={15}/><span>{t('Papers')}</span></button>
+        <button type="button" className="library-link" aria-pressed={libraryOpen} onClick={() => void openLiterature('library', referencesOpen && project ? { paper: project } : undefined)}
+          {...fileDrop(files => { if (!isPlayground) importPdfs(files, {}, requestLibrary); void openLiterature('library'); })}><Icon name="library" size={15}/><span>{t('Library')}</span></button>
+      </div>
+      {libraryOpen ? <nav ref={setLibrarySidebar} className="library-nav" aria-label={t('Library')}/> : <>
+      <div className="sidebar-paper-bar">
+        {state?.projects.length && project ? state.singlePaper
+          ? <button type="button" className="project-switcher single-paper-title" aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
           : <ActionMenu label={t('Document: {name}', { name: project.name })} title={false} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
-            ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => switchProject(p.id), edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
+            ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => selectProject(p.id), edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
             { label: t('New document…'), icon: 'plus', divider: true, select: createProject },
             { label: t('Import or open'), icon: 'download', select: importProject },
-            ...((canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
+            ...(!paperRemoved && (canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
           ]}><span className="project-switcher-name">{project.name}</span><Icon name="chevronDown" size={13}/></ActionMenu>
-          : !state?.singlePaper && <button className="add-project" disabled={!state} onClick={importProject}><Icon name="download" size={16}/>{t('Import or open')}</button>}
+          : !state?.host?.homeUrl && !state?.singlePaper && <button className="add-project" disabled={!state} onClick={importProject}><Icon name="download" size={16}/>{t('Import or open')}</button>}
         {repositoryFiles}
-        <button className="icon-button" aria-label={t('Hide task list')} title={t('Hide task list')} onClick={hideSidebar}><Icon name={narrow ? 'close' : 'sidebar'} size={18}/></button>
-      </div>}
+      </div>
       <div className="sidebar-actions">
-        {project && <>
+        {project && !paperRemoved && <>
           <button data-notes-home="manuscript" aria-label={t('Manuscript')} aria-description={countDescription} className={'nav-link manuscript-link' + (manuscriptOpen ? ' active' : '')} aria-current={manuscriptOpen ? 'page' : undefined} title={t('Switch tasks and manuscript') + ' (' + workspaceShortcutLabel + ')'} aria-keyshortcuts={workspaceModifier + '+`'} onClick={() => void switchWorkspace('')}><Icon name={project.origin ? 'paper' : 'pdf'} size={16}/><span className="nav-label">{t('Manuscript')}</span>{manuscriptCount}</button>
           {/* A Markdown document is one file whose history Papilot keeps itself. */}
           {!project.origin && <>
           <button className={'nav-link git-link' + (gitOpen ? ' active' : '')} disabled={!gitAvailable} aria-describedby={!gitAvailable ? 'git-install-hint' : undefined} aria-label={gitAvailable && projectGit?.files?.length ? t('Version Management, {n} changed', { n: projectGit.files.length }) : t('Version Management')} aria-current={gitOpen ? 'page' : undefined} title={gitAvailable ? t('Version management of the document') + '\n' + gitSummary(projectGit) : t('Install Git in this environment to use version management.')} onClick={openGit}><Icon name="restore" size={16}/><span className="nav-label">{t('Version Management')}</span><span className="nav-meta">{gitAvailable && projectGit?.files?.length ? <span className="count">{projectGit.files.length}</span> : null}</span></button>
           {overleafSync && <OverleafRow sync={overleafSync} onOpen={() => { setOverleafOpen(true); setSidebar(false); }}/>}
           {!gitAvailable && <p className="git-install-hint" id="git-install-hint"><a href="https://git-scm.com/install/" target="_blank" rel="noreferrer">{t('Install Git in this environment to use version management.')}</a></p>}
-          <button className={'nav-link library-link' + (libraryOpen ? ' active' : '')} aria-current={libraryOpen ? 'page' : undefined} title={t('The PDFs of the works you cite')} onClick={() => { if (isPlayground) { requestPlaygroundDownload(); return; } setSelected(''); setPage('library'); setSidebar(false); }}><Icon name="library" size={16}/><span className="nav-label">{t('Library')}</span><span className="nav-meta">{problems ? <span className="count">{problems}</span> : null}</span></button>
+          {!isMarkdownDoc && <button className={'nav-link references-link' + (referencesOpen ? ' active' : '')} aria-current={referencesOpen ? 'page' : undefined} onClick={() => void openLiterature('references')}><Icon name="quote" size={16}/><span className="nav-label">{t('References')}</span><span className="nav-meta">{problems ? <span className="count">{problems}</span> : null}</span></button>}
           </>}
         </>}
       </div>
+      {referencesOpen && <div className="reference-tags" ref={setReferenceTags}/>}
       <TaskListFocus shown={sidebarShown} onLostFocus={focusSidebarControl}>
       <div className="task-list-tools" role="group" aria-label={showArchived ? t('Archived tasks') : t('Tasks')}>
         <div className="task-search"><Icon name="search" size={14}/><input type="search" aria-label={t('Search tasks')} placeholder={showArchived ? t('Search archived tasks…') : t('Search tasks…')} title={t('Search task titles and instructions')} value={taskSearch} onChange={event => setTaskSearch(event.target.value)} onKeyDown={event => {
@@ -4597,7 +4724,7 @@ function App() {
             taskPrefetcher.onTaskSelected(row.id, prefetchMeta);
             // The open task, chosen again, brings its chat back.
             if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
-            setSelected(row.id); setSidebar(false);
+            openTask(row.id);
           }} onDoubleClick={() => { if (row.status !== 'deleting') beginRename(row); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><span className="task-time">{ago(row.updatedAt)}</span><Status task={row}/>{taskBrand && <span className="task-agent" title={agentLabel(taskBrand)}><BrandIcon name={taskBrand} size={15}/><span className="sr-only">{agentLabel(taskBrand)}</span></span>}</span></button>}
           <div className="task-row-controls">
             {canPin && <button type="button" className="icon-button task-pin"
@@ -4621,6 +4748,7 @@ function App() {
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
       </TaskListFocus>
+      </>}
       <SidebarUndoNotice floating={!sidebarShown} notice={archiveUndo} busy={archiveUndoBusy}
         taskLocked={Boolean(archiveUndo && pendingActions.has('/tasks/' + archiveUndo.taskId))} onUndo={item => void undoArchiveTask(item)} onDismiss={dismissArchiveUndo}/>
       <div className="sidebar-status">
@@ -4635,7 +4763,7 @@ function App() {
           ? <HostAccountMenu host={state.host} onOpenSettings={openSettings}/>
           : <>
             <div className="brand">
-              <a href="/" className="brand-home" aria-label="Papilot" onClick={e => { e.preventDefault(); setSelected(''); setPage('manuscript'); if (mobile) setManuscriptView('pdf'); setSidebar(false); }}><PapilotMark size={16} className="brand-mark"/><span>Papilot</span></a>
+              <a href="/" className="brand-home" aria-label="Papilot" onClick={e => { e.preventDefault(); if (!openManuscript()) return; if (mobile) setManuscriptView('pdf'); setSidebar(false); }}><PapilotMark size={16} className="brand-mark"/><span>Papilot</span></a>
               {state && (!isPlayground ? <UpdateNotice api={api} version={state.version}/> : <span className="brand-version" title={t('Papilot {version}', { version: state.version })}>v{versionLabel(state.version)}</span>)}
             </div>
             <button type="button" className="icon-button settings-link" aria-label={t('Settings')} title={t('Settings')} aria-haspopup="dialog" onClick={openSettings}><Icon name="settings" size={18}/></button>
@@ -4644,10 +4772,10 @@ function App() {
     </aside>}
     {!onboardingOpen && sidebar && narrow && <button tabIndex={-1} className="sidebar-scrim" aria-label={t('Close task list')} onClick={() => setSidebar(false)}/>}
     <main className="main" inert={!onboardingOpen && narrow && sidebar}>
-      <h1 className="sr-only">{task ? task.title : manuscriptOpen ? t('Manuscript') : libraryOpen ? t('Library') : gitOpen ? t('Version Management') : 'Papilot'}</h1>
+      <h1 className="sr-only">{task ? task.title : manuscriptOpen ? t('Manuscript') : libraryOpen ? t('Library') : referencesOpen ? t('References') : gitOpen ? t('Version Management') : 'Papilot'}</h1>
       {flyingTask && <TaskFlight task={flyingTask} sidebarShown={sidebarShown} onArrive={taskArrived}/>}
       <span className="sr-only" role="status" aria-atomic="true">{addedTask ? t('Task added: {title}', { title: addedTask.title }) : ''}</span>
-      {!onboardingOpen && !gitOpen && (mobile || (!task && !manuscriptOpen)) && (sidebarToggle || task || manuscriptOpen) && <div className="workspace-navigation">
+      {!onboardingOpen && !gitOpen && !libraryOpen && !referencesOpen && (mobile || (!task && !manuscriptOpen)) && (sidebarToggle || task || manuscriptOpen) && <div className="workspace-navigation">
         {sidebarToggle}{taskControls}{manuscriptNavigation}
       </div>}
       {state && !state.host && !onboardingOpen && <RequirementsBanner state={requirements} onOpen={setSettings}/>}
@@ -4683,13 +4811,15 @@ function App() {
         onFinish={finishOnboarding}
         onCancel={onboardingState === 'manual' ? () => setOnboardingState('idle') : undefined}
       />
-      : task?.mode === 'citations' ? <CitationCheckView key={task.id} task={task} load={api} agents={readOnlyAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))} reconnect={async () => { await api('/reconnect', {}); await refresh(true); }} lead={!mobile ? sidebarToggle : null} onOpen={(target, evidence) => evidenceActions.open?.(target, evidence)} onCite={suggestion => draftInvestigation(citeRequest(suggestion))}/>
+      : task?.mode === 'citations' ? <CitationCheckView key={task.id} task={task} load={api} agents={readOnlyAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))} reconnect={async () => { await api('/reconnect', {}); await refresh(true); }} lead={!mobile ? sidebarToggle : null} onOpen={evidenceActions.open!} onCite={citeSuggestion} withdraw={withdrawEvidence}/>
       : panelsShown && project ? <PanelGroups panels={panels} tabs={panelTabs} enabled={!narrow} title="Papilot" label={t('Side panels')} lead={task ? <>{sidebarToggle}{manuscriptShortcut}{taskStateActions}</> : sidebarToggle}
           middle={task ? <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
           {!mobile && !chatOnly && task.status === 'deleting' && <div className="review-placeholder-toolbar">{sidebarToggle}{manuscriptShortcut}<div className="panel-tools">{taskStateActions}{panelControls}</div></div>}
           {(task.review?.state === 'build_failed' || task.status === 'failed' && task.review?.job?.status === 'failed') && <div className="review-build-error" role="status"><Icon name="alert" size={15}/><span>{t('Could not generate the PDF comparison.')}</span><button className="button secondary compact" disabled={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}>{t('Retry build')}</button></div>}
           {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} markdown={isMarkdownDoc} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && inFront(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => { noteResultsCache.invalidateNoteResults(task.id); void refresh(true); }} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
-        </section> : <ManuscriptView evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} showsChecks={Boolean(state?.tasks.some(item => item.projectId === project.id && item.mode === 'citations' && item.citationCheck?.show))} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} data={shownManuscript} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} importNotes={manuscriptImportNotes} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} docView={manuscriptDoc} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}/>}
+        </section> : <ManuscriptView visibleChecks={state?.tasks.filter(item => item.projectId === project.id && item.citationCheck?.show).map(item => item.id).sort().join(',') ?? ''}
+          initialTarget={citationTarget?.target} data={waitingForCitation ? null : shownManuscript}
+          evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} importNotes={manuscriptImportNotes} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} docView={manuscriptDoc} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}/>}
           show={mobile ? task ? (taskTab === 'source' ? TASK_SOURCE : taskChat) : manuscriptView === 'source' ? SOURCE : NEW_TASK : undefined}
           className={(task ? 'task-view' : 'manuscript') + (mobile ? (task ? taskTab !== 'review' : manuscriptView !== 'pdf') ? ' show-panel' : ' show-middle' : '')}
           onResize={() => manuscriptPdf.current?.fitWidth()}/>
@@ -4697,13 +4827,21 @@ function App() {
         if (value) return { ...resolutions, [commitContextKey]: value };
         const { [commitContextKey]: _, ...others } = resolutions;
         return others;
-      })} onChangeResolver={state?.host && state?.allowedAgents?.length === 1 ? undefined : () => setSettings('git-conflicts')} messageWriter={commitWriter} tasks={state?.tasks.filter(task => task.projectId === project.id) || []} onOpenTask={id => { setSelected(id); setSidebar(false); }}/>
-      : libraryOpen && project ? <section className="library-page" aria-label={t('Library')}>
-          <header className="library-page-head"><h2>{t('Library')}</h2><span>{project.name}</span></header>
-          <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck()} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }} onOpenInBrowser={desktopBrowser ? url => void openNewBrowserTab(url) : undefined} canFindInBrowser={Boolean(desktopBrowser && state?.browserBridge)}/>
-        </section>
+      })} onChangeResolver={state?.host && state?.allowedAgents?.length === 1 ? undefined : () => setSettings('git-conflicts')} messageWriter={commitWriter} tasks={state?.tasks.filter(task => task.projectId === project.id) || []} onOpenTask={openTask}/>
+      : libraryOpen && state ? <LibraryPage navigationGuard={readerNavigationGuard} key={getActiveEnvironmentId()} request={requestLibrary} navigation={sidebarToggle} destination={destination}
+          manuscriptRevision={JSON.stringify([state.paperRevisions, state.manuscriptRevision])}
+          onOpenCitation={openCitation}
+          settingsOpen={Boolean(settings)} onImport={isPlayground ? undefined : () => setSettings('library')}
+          sidebar={{ element: librarySidebar, onPicked: () => setSidebar(false) }}
+          papers={state.projects.filter(p => !p.origin && !(p.id === project?.id && isMarkdownDoc))}
+          onReferences={target => void openLiterature('references', target)}/>
+      : referencesOpen && project ? <LibraryPanel navigationGuard={readerNavigationGuard} onReading={open => setReadingPaper(open ? project : undefined)} key={project.id} projectId={project.id} paper={project} tags={referenceTags} papers={state?.projects.filter(p => !p.origin) ?? []} navigation={sidebarToggle} destination={destination}
+          onOpenCitation={paperRemoved ? undefined : openCitation}
+          onReferences={target => void openLiterature('references', target)}
+          restoreLibrary={() => void openLiterature('library')} onLibrary={(workId, collectionId) => void openLiterature('library', { workId, collectionId, paper: project })} place={'library:' + project.id} data={library} request={requestLibrary} onCite={citeSuggestion} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : startCheck} focus={libraryFocus} onFocused={() => setLibraryFocus(null)}
+          onOpenSource={paperRemoved ? undefined : ({ file, line }) => openRepositoryFile(file, line - 1)} onShowInPaper={paperRemoved ? undefined : use => { if (openManuscript()) setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); }} onOpenInBrowser={desktopBrowser ? url => void openNewBrowserTab(url) : undefined} canFindInBrowser={Boolean(desktopBrowser && state?.browserBridge)}/>
       : !state ? <div className="home"><div className="home-inner"><div className="home-mark"><span className="spinner"/></div><h1>{t('Opening your workspace')}</h1><p className="home-copy" role="status">{remoteOffline ? (remoteOffline.label ? t('Could not reach {label}.', { label: remoteOffline.label }) : t('Could not reach this computer.')) : (connectionError || t('Connecting to your documents and tasks…'))}</p>{(connectionError || remoteOffline) && <div className="home-paper-actions">{remoteOffline && <button className="button primary" onClick={() => void switchToLocalComputer()}>{t('Back to this computer')}</button>}<button className="button secondary" onClick={() => void refresh(true)}>{t('Retry connection')}</button></div>}</div></div>
-      : <WelcomeHome hosted={Boolean(state.host)} isPlayground={isPlayground} gitAvailable={gitAvailable} overleafSync={Boolean(overleafSync)} connect={state.connect} onCreatePaper={createProject} onBrowseTemplates={browseTemplates} onImportPaper={importProject} onTryExample={tryExample} onOpenConnect={openConnect} onSyncOverleaf={syncOverleaf}/>}
+      : <WelcomeHome onOpenLibrary={() => void openLiterature('library')} hosted={Boolean(state.host)} isPlayground={isPlayground} gitAvailable={gitAvailable} overleafSync={Boolean(overleafSync)} connect={state.connect} onCreatePaper={createProject} onBrowseTemplates={browseTemplates} onImportPaper={importProject} onTryExample={tryExample} onOpenConnect={openConnect} onSyncOverleaf={syncOverleaf}/>}
     </main>
     {error && !modal && <div role="alert" className="toast"><Icon name="alert" size={16}/><span>{error}</span><button className="icon-button" aria-label={t('Dismiss error')} onClick={() => setError('')}><Icon name="close" size={14}/></button></div>}
     {!isPlayground && <input ref={importNotesInput} type="file" accept="application/pdf,.pdf" hidden onChange={event => {
@@ -4748,7 +4886,9 @@ function App() {
       if (pathChanged && project?.id === paper.id && manuscriptOpen) await loadManuscript(paper.id);
     }} remove={async () => {
       const paper = editingPaper;
+      if (paper.id === project?.id && readerNavigationGuard.current && !readerNavigationGuard.current()) return;
       await api(`/projects/${paper.id}/remove`, {});
+      setReadingPaper(current => current?.id === paper.id ? undefined : current);
       if (task?.projectId === paper.id) setSelected('');
       snapshotText.current = '';
       setState(previous => previous ? { ...previous, projects: previous.projects.filter(p => p.id !== paper.id), tasks: previous.tasks.filter(t => t.projectId !== paper.id) } : previous);
@@ -4759,7 +4899,8 @@ function App() {
     {modal && <NewPaperDialog key={createPreset ? createPreset.id + '@' + createPreset.version : modal} initialTab={modal === 'create' ? 'blank' : modal === 'templates' || modal === 'example' ? 'templates' : 'import'} source={modal === 'overleaf' ? 'overleaf' : undefined} preset={createPreset ?? undefined} example={modal === 'example' || undefined} api={api} agent={agentChoice} canRepair={Object.values(runtimes).some(runtime => runtime?.connected && runtime.authenticated)} onChooseFolder={nativeFolders ? async () => { const path = await chooseDirectory(); if (path) await openFolder(path); } : undefined} onClose={() => { setModal(null); setCreatePreset(null); }} onDone={async paper => {
       setCreatePreset(null);
       await refresh(true);
-      switchProject(paper.id); setPage('manuscript'); setManuscriptView('pdf'); setModal(null); setSidebar(false);
+      setModal(null);
+      if (navigate({ project: paper.id, task: '', page: 'manuscript' })) { setManuscriptView('pdf'); setSidebar(false); }
     }}/>}
 
     <CommandPalette

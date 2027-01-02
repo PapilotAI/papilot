@@ -17,7 +17,8 @@ import { TYPST_REF_RE, insideSpan, typstBalanced, typstCallLabelTarget, typstLab
 import { argumentsOf, definitions, documentStart, eachNode, lineAt, literal, parseTex, project, projectTypst, simpleMacros } from './plain-text.ts';
 import { compiledPaper } from './build-map.ts';
 import { outlineLines, paperMap, reader, type BuildNote, type Heading } from './paper-map.ts';
-import { bibKeys, bibtexToHayagriva, checkBibtex, describeCandidate, fetchBibtex, searchReferences } from './references.ts';
+import { bibtexToHayagriva, checkBibtex, describeCandidate, fetchBibtex, searchReferences } from './references.ts';
+import { appendReference, checkUnused, declaredBibliographies, readBibliographies, withBibFileLock } from './bibliography.ts';
 import { fetchWebpage, stripHtml } from './webpage.ts';
 import {
   BROWSER_OPERATIONS,
@@ -138,21 +139,6 @@ export function findSection(outline: Heading[], selector: string) {
 // Every file and line range a section spans, subsections and \input files included.
 const sectionSpans = (node: Heading): { file: string; start: number; end: number }[] =>
   Object.entries(node.ranges || {}).flatMap(([file, list]) => list.map(([start, end]) => ({ file, start, end })));
-
-const bibWriteLocks = new Map<string, Promise<unknown>>();
-async function withBibFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = bibWriteLocks.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const tail = prev.then(() => gate, () => gate);
-  bibWriteLocks.set(key, tail);
-  await prev.catch(() => {});
-  try { return await fn(); }
-  finally {
-    release();
-    if (bibWriteLocks.get(key) === tail) bibWriteLocks.delete(key);
-  }
-}
 
 export function writerTools(host: ToolHost): ToolDefinition[] {
   // Where a read was in the paper, for the chat; a read outside the paper's text has no place.
@@ -637,18 +623,12 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       const { abs, rel } = resolveInside(cwd, bib_file);
       const lower = rel.toLowerCase();
       const isYaml = lower.endsWith('.yml') || lower.endsWith('.yaml');
-      if (!lower.endsWith('.bib')) {
-        let allowedYaml = false;
-        if (isYaml) {
-          const root = realPath(cwd);
-          let typstEntry: { main: string; sourceDir?: string } | null = null;
-          try { const proj = loadProject(root); if (proj.format === 'typst') typstEntry = { main: proj.main, sourceDir: proj.source_dir }; }
-          catch { try { const detected = detectMain(root); if (formatOf(detected) === 'typst') typstEntry = { main: detected }; } catch { /* ignore */ } }
-          const declared = typstEntry ? documentFiles(reader(root), typstEntry.main, typstEntry.sourceDir).bibs : [];
-          allowedYaml = declared.includes(rel);
-        }
-        if (!allowedYaml) throw toolError('Choose a .bib file or a declared Hayagriva .yml/.yaml bibliography file.');
-      }
+      const declarations = () => {
+        const files = declaredBibliographies(cwd, true);
+        if (!lower.endsWith('.bib') && !(isYaml && files.includes(rel))) throw toolError('Choose a .bib file or a declared Hayagriva .yml/.yaml bibliography file.');
+        return files;
+      };
+      declarations();
       let entry: string, summary: string;
       if (doi || arxiv) {
         entry = await fetchBibtex({ doi, arxiv }, key, host.fetch);
@@ -667,19 +647,12 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       const newKey = /^\s*@\w+\s*\{\s*([^,\s]+)/.exec(entry)?.[1];
       if (!newKey) throw toolError('The entry has no citation key.');
       const written = isYaml ? await bibtexToHayagriva(entry) : entry;
-      const beforePermit = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-      const keysBefore = isYaml ? new Set(parseHayagriva(beforePermit).map(item => item.key)) : await bibKeys(beforePermit);
-      if (keysBefore.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
-      await permit(host, beforePermit ? 'edit' : 'create', rel, { kind: 'file', title: `Add ${newKey} to ${rel}`, path: rel }, signal);
-      // Serialize the read-check-append critical section per file so concurrent
-      // `add_reference` calls (even across `await bibKeys`) never overwrite each other.
-      await withBibFileLock(abs, async () => {
+      const beforePermit = readBibliographies(cwd, declarations(), rel);
+      checkUnused(beforePermit, newKey);
+      await permit(host, beforePermit.files.get(rel)!.text ? 'edit' : 'create', rel, { kind: 'file', title: `Add ${newKey} to ${rel}`, path: rel }, signal);
+      await withBibFileLock(cwd, async () => {
         if (resolveInside(cwd, bib_file).abs !== abs) throw toolError(`${rel} changed while waiting to update it. Retry adding the reference.`);
-        const latest = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-        const latestKeys = isYaml ? new Set(parseHayagriva(latest).map(item => item.key)) : await bibKeys(latest);
-        if (latestKeys.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, latest + (latest && !latest.endsWith('\n\n') ? (latest.endsWith('\n') ? '\n' : '\n\n') : '') + written);
+        appendReference(readBibliographies(cwd, declarations(), rel), rel, newKey, written);
       });
       return text(`Added ${newKey} to ${rel}, from ${summary}:\n${written}`, { path: rel, key: newKey, changed: true });
     },

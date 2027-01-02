@@ -4,13 +4,14 @@ import { acceptCompletion, autocompletion, closeCompletion, completionKeymap, st
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { getSearchQuery, highlightSelectionMatches, searchPanelOpen } from '@codemirror/search';
-import { Chunk } from '@codemirror/merge';
+import { Chunk, diff } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
 import type { ProjectSearchHit, SourceCompletionContext } from '../shared.ts';
 import { personHue } from './overleaf-presence.ts';
 import { editorFontSize, onEditorFontSize } from './editor-font.ts';
 import {
   beginCompletionOriginRefresh,
+  citationToken,
   clearCompletionOrigin,
   commitCompletionOriginRefresh,
   completionOriginField,
@@ -20,6 +21,7 @@ import {
 } from './source-completions.ts';
 import { sourceSearch, sourceSearchKeys } from './source-search.ts';
 import { languageFor } from './source-languages.ts';
+import { libraryCompletionSource, pendingCitations, type CitationLibrary } from './source-library.ts';
 import { collectSearchMarkOffsets, type SearchScanSpec } from './source-search-scan.ts';
 import type { SearchWorkerRequest, SearchWorkerResponse } from './source-search-worker.ts';
 
@@ -35,6 +37,7 @@ export type ChangeKind = 'added' | 'modified' | 'deleted';
 export interface SourceEditorOptions {
   parent: HTMLElement; label: string;
   onChange: () => void; onSave: () => void;
+  library?: () => CitationLibrary | undefined;
   onShowInPdf?: () => boolean;
   /** Escape outside the search panel; returns whether it was used. */
   onEscape: () => boolean;
@@ -1071,10 +1074,22 @@ export class SourceCodeEditor {
 
   private state(text: string, base: Text | null, file?: string) {
     const options = this.options;
+    const paper = latexCompletionSource(() => this.completionContext, () => this.fileName);
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(), bracketMatching(),
       autocompletion({
-        override: [latexCompletionSource(() => this.completionContext, () => this.fileName)],
+        override: [context => {
+          // Markdown doesn't normally need the paper's TeX completions.
+          // Load its bibliography only on the first citation, independently
+          // of the library lookup below.
+          if (!this.completionContext && file && /\.(?:md|markdown)$/i.test(file) && citationToken(context.state.doc, context.pos, file)) {
+            const library = options.library?.();
+            if (library) return library.loadPaper().then(() => context.aborted ? null : paper(context));
+          }
+          return paper(context);
+        },
+          ...(options.library ? [libraryCompletionSource(options.library, file, () => this.view)] : [])],
+        updateSyncTime: 0,
         icons: false,
         defaultKeymap: false,
         activateOnCompletion: shouldActivateAfterCompletion,
@@ -1085,7 +1100,7 @@ export class SourceCodeEditor {
         { key: 'Mod-i', run: startCompletion },
         { key: 'Tab', run: acceptCompletion },
       ])),
-      sourceSearch, highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
+      pendingCitations, sourceSearch, highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
       this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), completionOriginField, focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       keymap.of([
@@ -1187,6 +1202,25 @@ export class SourceCodeEditor {
   replace(text: string) { this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, userEvent: 'input.replace', effects: clearCompletionOrigin.of() }); }
 
   setReadOnly(readOnly: boolean) { this.view.dispatch({ effects: this.editable.reconfigure(EditorState.readOnly.of(readOnly)) }); }
+
+  /** Locate a saved line in a live or restored draft. An insertion at
+   *  the line start precedes it. A deleted line has nothing to flash. */
+  draftLine(saved: string, line: number) {
+    const base = this.view.state.toText(saved), doc = this.view.state.doc;
+    if (line < 0 || line >= base.lines) return null;
+    const { from, to } = base.line(line + 1);
+    let position = from;
+    for (const change of diff(base.toString(), doc.toString())) {
+      if (change.fromA > from) break;
+      if (change.toA > from) {
+        if (change.toA >= to) return null;
+        position = change.toB;
+        break;
+      }
+      position = from + change.toB - change.toA;
+    }
+    return doc.lineAt(position).number - 1;
+  }
 
   /** Scrolls lines into view, a third down the editor, puts the caret at
    *  their start (or at `word`, characters picked within them) and, with

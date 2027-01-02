@@ -22,12 +22,15 @@ export interface CheckInput {
   fields: Record<string, string>;
 }
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
-interface Candidate {
+export interface Candidate {
   record: CheckRecord;
   families: string[];
   preprint: boolean;
   /** Crossref's type of the work, such as journal-article or book. */
   kind?: string;
+  /** Additional source data used when importing a record into the library. */
+  crossref?: Record<string, any>;
+  abstract?: string;
 }
 type Lookup<T> = T | "unavailable";
 
@@ -38,6 +41,7 @@ const PACE: Record<string, number> = {
   "doi.org": 200,
   "api.crossref.org": 250,
   "dblp.org": 1000,
+  "api.dblp.org": 1000,
   "export.arxiv.org": 3000,
 };
 
@@ -185,7 +189,7 @@ function comma(name: string) {
 }
 const recordFamily = (name: string) =>
   compact(name.replace(/\s+\d{4}$/, "").trim().split(/\s+/).at(-1) ?? "");
-const sameFamily = (a: string, b: string) =>
+export const sameFamily = (a: string, b: string) =>
   a === b || (Math.min(a.length, b.length) >= 3 && (a.endsWith(b) || b.endsWith(a)));
 
 // --- Identifiers ----------------------------------------------------------
@@ -252,35 +256,53 @@ export class Http {
     private now: () => number = Date.now,
     private sleep: (ms: number) => Promise<unknown> = delay,
   ) {}
-  get(url: string, accept: string): Promise<Lookup<Answer>> {
+  private enqueue<T>(url: string, request: (host: string) => Promise<T>) {
     const host = new URL(url).hostname,
-      run = (this.queues.get(host) ?? Promise.resolve()).then(() =>
-        this.request(host, url, accept),
-      );
+      run = (this.queues.get(host) ?? Promise.resolve()).then(() => request(host));
     this.queues.set(host, run.catch(() => {}));
     return run;
   }
-  private async request(host: string, url: string, accept: string): Promise<Lookup<Answer>> {
+  private async wait(host: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const wait = (this.last.get(host) ?? 0) + (this.pace[host] ?? 500) - this.now();
+    if (wait > 0) await this.sleep(wait);
+    signal?.throwIfAborted();
+    this.last.set(host, this.now());
+  }
+  paced<T>(url: string, signal: AbortSignal, request: () => Promise<T>) {
+    return this.enqueue(url, async host => {
+      await this.wait(host, signal);
+      return request();
+    });
+  }
+  get(url: string, accept: string, signal?: AbortSignal): Promise<Lookup<Answer>> {
+    return this.enqueue(url, host => this.request(host, url, accept, signal));
+  }
+  private async request(host: string, url: string, accept: string, signal?: AbortSignal): Promise<Lookup<Answer>> {
     if ((this.down.get(host) ?? 0) > this.now()) return "unavailable";
     for (let attempt = 0; attempt < 3; attempt++) {
-      const wait = (this.last.get(host) ?? 0) + (this.pace[host] ?? 500) - this.now();
-      if (wait > 0) await this.sleep(wait);
-      this.last.set(host, this.now());
       try {
+        await this.wait(host, signal);
         const response = await this.fetcher(url, {
           headers: { Accept: accept, "User-Agent": AGENT },
           redirect: "follow",
-          signal: AbortSignal.timeout(15000),
+          signal: signal ?? AbortSignal.timeout(15000),
         });
         const type = response.headers.get("content-type") ?? "",
           body = await response.text();
         // A page asking to prove the client is not a bot is not an answer.
-        if (response.status === 202 || (accept.includes("json") && response.ok && !type.includes("json"))) {
+        const json = type.includes("json") || (signal && /^\s*\{/.test(body));
+        if (response.status === 202 || (accept.includes("json") && response.ok && !json)) {
           this.down.set(host, this.now() + 10 * 60000);
           return "unavailable";
         }
         if (response.status === 429 || response.status >= 500) {
           const after = Number(response.headers.get("retry-after"));
+          // Interactive lookups race other sources under one deadline.
+          if (signal) {
+            if (response.status === 429 || after > 0) this.down.set(host, this.now() + (after || 60) * 1000);
+            return "unavailable";
+          }
           if (attempt < 2) {
             await this.sleep(Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : 1500 * (attempt + 1), 10000));
             continue;
@@ -290,6 +312,7 @@ export class Http {
         }
         return { status: response.status, type, body };
       } catch {
+        if (signal) return "unavailable";
         if (attempt < 2) {
           await this.sleep(1000 * (attempt + 1));
           continue;
@@ -344,17 +367,22 @@ async function byDoi(http: Http, doi: string): Promise<Lookup<Candidate | null>>
 }
 // Crossref ranks the right record first far more often when the query
 // carries the authors' names as well as the title.
-async function searchCrossref(http: Http, title: string, names: string[]): Promise<Lookup<Candidate[]>> {
+export async function searchCrossref(http: Http, title: string, names: string[], signal?: AbortSignal): Promise<Lookup<Candidate[]>> {
   const query = new URLSearchParams({
       "query.bibliographic": [title, ...names.slice(0, 4)].join(" "),
       rows: "10",
-      select: "DOI,title,author,issued,container-title,type,publisher",
+      select: "DOI,title,author,issued,container-title,type,publisher" +
+        (signal ? ",subtitle,editor,volume,issue,page,article-number,abstract,URL,ISBN,ISSN" : ""),
     }),
-    answer = await http.get(`https://api.crossref.org/works?${query}`, "application/json");
+    answer = await http.get(`https://api.crossref.org/works?${query}`, "application/json", signal);
   if (answer === "unavailable" || answer.status !== 200) return "unavailable";
   try {
     const items: any[] = JSON.parse(answer.body)?.message?.items ?? [];
-    return items.map((item) => cslCandidate(item, "crossref")).filter((c): c is Candidate => c !== null);
+    return items.flatMap((item): Candidate[] => {
+      const candidate = cslCandidate(item, "crossref");
+      if (candidate && signal) candidate.crossref = item;
+      return candidate ? [candidate] : [];
+    });
   } catch {
     return "unavailable";
   }
@@ -390,7 +418,7 @@ async function searchDblp(http: Http, title: string): Promise<Lookup<Candidate[]
     return "unavailable";
   }
 }
-const decode = (text: string) =>
+export const decode = (text: string) =>
   text
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
@@ -399,7 +427,7 @@ const decode = (text: string) =>
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
-function atomCandidates(xml: string): Candidate[] {
+function atomCandidates(xml: string, details = false): Candidate[] {
   return [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)].flatMap(([, entry]): Candidate[] => {
     const tag = (name: string) =>
         decode(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`).exec(entry)?.[1] ?? "").replace(/\s+/g, " ").trim(),
@@ -418,26 +446,29 @@ function atomCandidates(xml: string): Candidate[] {
         url: `https://arxiv.org/abs/${id}`,
       },
       families: authors.map(recordFamily),
+      abstract: details ? tag("summary") : undefined,
       preprint: true,
     }];
   });
 }
-async function byArxiv(http: Http, id: string): Promise<Lookup<Candidate | null>> {
+export async function byArxiv(http: Http, id: string, signal?: AbortSignal): Promise<Lookup<Candidate | null>> {
   const answer = await http.get(
     `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(id)}`,
     "application/atom+xml",
+    signal,
   );
   if (answer === "unavailable" || answer.status !== 200) return "unavailable";
-  return atomCandidates(answer.body)[0] ?? null;
+  return atomCandidates(answer.body, !!signal)[0] ?? null;
 }
-async function searchArxiv(http: Http, title: string): Promise<Lookup<Candidate[]>> {
+export async function searchArxiv(http: Http, title: string, signal?: AbortSignal): Promise<Lookup<Candidate[]>> {
   const words = fold(title).replace(/[^\p{L}\p{N}\s-]+/gu, " ").replace(/\s+/g, " ").trim(),
     answer = await http.get(
       `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(`ti:"${words}"`)}&max_results=5`,
       "application/atom+xml",
+      signal,
     );
   if (answer === "unavailable" || answer.status !== 200) return "unavailable";
-  return atomCandidates(answer.body);
+  return atomCandidates(answer.body, !!signal);
 }
 
 // --- Comparison -----------------------------------------------------------

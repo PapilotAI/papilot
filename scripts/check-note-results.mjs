@@ -139,6 +139,7 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/skills')) return route.fulfill({ json: { skills: [] } });
   if (url.pathname.endsWith('/git')) return route.fulfill({ json: { files: [], branch: 'main' } });
   if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error('Unexpected request: ' + url.pathname);
 });
 const css = fs.readFileSync('engine/src/web/style.css', 'utf8');

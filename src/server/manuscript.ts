@@ -986,6 +986,16 @@ export class Manuscripts extends EventEmitter {
     const shown = Boolean(tree && build?.status === 'ready' && build.key === cached.key && await this.shows(cached.sessionId, root, build, tree).catch(() => false));
     return { current: shown && this.builds.get(cached.sessionId) === build, key: cached.key };
   }
+  /** Only read a ready preview. A style, image or other input outside the
+   * bibliography parser's reach can move citations to a different page. */
+  async citationBuild(projectId: string, root: string) {
+    const build = this.cachedBuild(projectId);
+    if (build?.status !== 'ready' || !build.tree || !build.key || !build.document || !build.pages) return;
+    const tree = await this.snapshot(root, true).catch(() => null);
+    if (tree !== build.tree || this.builds.get(projectId)?.key !== build.key) return;
+    const preview = this.paperBuild(projectId);
+    if (preview) return { ...preview, key: build.key, main: build.document, pages: build.pages };
+  }
   /** Triggers (or attaches to) a build and optionally waits until compilation settles on the latest working tree. */
   async runBuild(projectId: string, root: string, options: { document?: string; rebuild?: boolean; wait?: boolean } = {}) {
     const sessionId = options.document !== undefined ? this.session(projectId, options.document) : projectId, forgotten = this.forgotten.get(sessionId);

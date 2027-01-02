@@ -3,7 +3,8 @@ import type { ReviewSnapshot } from './ai-review.ts';
 import { CitationChecks, recordCitation, VERDICTS } from './citations.ts';
 import type { AgentId, CitationCheckState, CitingSentence } from '../shared.ts';
 import type { ProseSentence } from './references.ts';
-import { CitationSuggestions, candidateSignature, candidates, quote, sentenceIds, shelfIndex, suggestInstructions, type ShelfWork, type StoredSuggestion } from './citation-support.ts';
+import { CitationSuggestions, candidateSignature, libraryCandidates, quote, sentenceIds, shelfIndex, suggestInstructions, type ShelfWork, type StoredSuggestion } from './citation-support.ts';
+import { keyProposal } from './library-bibliography.ts';
 
 // Quick citation checks, in the manner of an evidence card: for each sentence
 // that cites a work with a PDF, find the work's passages that share the
@@ -129,11 +130,14 @@ export class QuickCitationChecks {
 
   private async check(run: { state: CitationCheckState; stop: AbortController }, source: CitationSource, report: (soon?: boolean) => void) {
     const startedAt = Date.now();
-    const { sentences, entries } = await source.citations(), library = this.library();
+    const { sentences, entries, uncited = [] } = await source.citations();
+    if (!sentences.length && !uncited.length) return;
+    const library = this.library();
     const texts = new Map<string, Promise<ReviewSnapshot | null>>();
     const text = (hash: string) => { let found = texts.get(hash); if (!found) texts.set(hash, found = library.text(hash)); return found; };
     const items: { id: string; sentence: CitingSentence; key: string; input: LibraryInput; hash: string; block: string }[] = [];
     for (const sentence of sentences) for (const key of sentence.keys) {
+      if (sentence.findings[key]?.author) continue;
       const input = entries.find(entry => entry.key === key), pdf = input && library.pdfOf(input);
       if (!input || !pdf) continue;
       const snapshot = await text(pdf.hash);
@@ -146,24 +150,25 @@ export class QuickCitationChecks {
     // library that may say what they claim; a dismissed one is not asked again.
     const store = source.suggestions ? await source.suggestions() : undefined;
     const suggest: { id: string; candidates: string; works: { work: ShelfWork; shown: Set<string> }[]; block: string }[] = [];
-    const { uncited = [] } = store ? await source.citations() : {};
     if (store) {
       const shelf: ShelfWork[] = [];
       for (const input of entries) {
         const pdf = library.pdfOf(input), snapshot = pdf && await text(pdf.hash);
         if (pdf && snapshot?.lines.length) shelf.push({ key: input.key, input, hash: pdf.hash, snapshot });
       }
-      const stored = store.all(), index = shelf.length ? shelfIndex(shelf) : null, changes: Record<string, StoredSuggestion> = {}, ids = sentenceIds(uncited);
+      const stored = store.all(), index = shelfIndex(shelf), changes: Record<string, StoredSuggestion> = {}, ids = sentenceIds(uncited);
+      const propose = keyProposal(new Map(entries.map(input => [input.key, input.id])));
+      if (ids.some(item => !stored[item.id]?.dismissed)) await library.search.ready(run.stop.signal);
       let scanned = 0;
-      for (const sentence of index ? ids : []) {
+      for (const sentence of ids) {
         // Ranking a long paper's sentences takes seconds; requests are served in between.
         if (++scanned % 40 === 0) await new Promise(resolve => setImmediate(resolve));
         if (run.stop.signal.aborted) return;
         if (stored[sentence.id]?.dismissed) continue;
-        const found = candidates(index!, sentence.sentence), signature = candidateSignature(found.map(item => item.work));
+        const found = await libraryCandidates(index, library, sentence.sentence, propose), signature = candidateSignature(found.map(item => item.work));
         // A sentence no work shares enough words with needs no model to say so.
         if (!found.length) { changes[sentence.id] = { candidates: signature, suggestion: null }; continue; }
-        const blocks = found.map(({ work, passages }) => `Work [${work.key}]: ${[field(work.input, 'title'), field(work.input, 'author').split(/\s+and\s+/)[0], field(work.input, 'year')].filter(Boolean).join('; ')}\n${passages.map(lines => lines.map(line => `<${work.key}:${line.id}> ${line.text}`).join('\n')).join('\n…\n')}`);
+        const blocks = found.map(({ work, passages }) => `Work [${work.key}]${work.workId ? ' (uncited)' : ''}: ${[field(work.input, 'title'), field(work.input, 'author').split(/\s+and\s+/)[0], field(work.input, 'year')].filter(Boolean).join('; ')}\n${passages.map(lines => lines.map(line => `<${work.key}:${line.id}> ${line.text}`).join('\n')).join('\n…\n')}`);
         suggest.push({ id: sentence.id, candidates: signature, works: found.map(({ work, passages }) => ({ work, shown: new Set(passages.flat().map(line => line.id)) })), block: `## Item ${sentence.id}\nSentence: ${sentence.sentence}\n${blocks.join('\n\n')}` });
       }
       store.update(changes, { keep: new Set(ids.map(sentence => sentence.id)) });
@@ -190,8 +195,8 @@ export class QuickCitationChecks {
           if (!result || !VERDICTS.includes(result.verdict as never)) { run.state.failed++; continue; }
           // A finding someone else recorded while this ran, such as an agent's, is not replaced.
           const meanwhile = checks.get(item.sentence.sentence, item.key);
-          if (meanwhile && meanwhile.checkedAt >= startedAt && !(source.task && meanwhile.task === source.task)) continue;
-          await recordCitation(sentences, entries, library, checks, { id: item.sentence.id, key: item.key, verdict: result.verdict, evidence: result.evidence, note: result.note || '—' }, Date.now(), model ?? undefined, source.task);
+          if (meanwhile?.author || (meanwhile && meanwhile.checkedAt >= startedAt && !(source.task && meanwhile.task === source.task))) continue;
+          await recordCitation(sentences, entries, library, checks, { id: item.sentence.id, key: item.key, verdict: result.verdict, evidence: result.evidence, note: result.note || '—', expectedPdfHash: item.hash }, Date.now(), model ?? undefined, source.task);
         } catch { run.state.failed++; }
         finally { run.state.done++; report(); }
       }
@@ -210,10 +215,11 @@ export class QuickCitationChecks {
         // A sentence the model did not answer for is asked again next time.
         if (!result || !['supported', 'partial', 'none'].includes(result.verdict)) continue;
         const chosen = item.works.find(candidate => candidate.work.key === result.key);
+        if (chosen?.work.workId && !library.search.current(chosen.work.workId, chosen.work.hash)) continue;
         // Only lines of the work it names that it was shown, as the PDF prints them.
         const evidence = chosen ? result.evidence.flatMap(range => { const found = quote(chosen.work.snapshot, range.start.replace(/^[^:]*:/, ''), range.end.replace(/^[^:]*:/, ''), chosen.shown); return found ? [found] : []; }) : [];
         changes[item.id] = { candidates: item.candidates, suggestion: result.verdict !== 'none' && chosen && evidence.length
-          ? { key: chosen.work.key, verdict: result.verdict as 'supported' | 'partial', note: result.note.trim() || '—', evidence, pdf: chosen.work.hash, checkedAt: Date.now(), ...(model ? { by: model } : {}), ...(source.task ? { task: source.task } : {}) } : null };
+          ? { key: chosen.work.proposed ?? chosen.work.key, workId: chosen.work.workId, verdict: result.verdict as 'supported' | 'partial', note: result.note.trim() || '—', evidence, pdf: chosen.work.hash, checkedAt: Date.now(), ...(model ? { by: model } : {}), ...(source.task ? { task: source.task } : {}) } : null };
       }
       store.update(changes);
     }

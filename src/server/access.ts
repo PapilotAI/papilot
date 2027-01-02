@@ -16,7 +16,7 @@ export interface Listener { kind: 'local'; port: number; publicOrigin: string; o
 declare module 'fastify' {
   // Resource metadata holds the paper's request lock while a route runs.
   interface FastifyContextConfig {
-    resource?: { project: string; from?: 'body' } | { task: string } | { request: string };
+    resource?: { project: string; from?: 'body' | 'query' } | { task: string } | { request: string };
     csrf?: false;
   }
 }

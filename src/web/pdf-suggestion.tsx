@@ -34,21 +34,25 @@ export interface PdfNoteActions {
   saveLabel?: string;
 }
 
-function usePdfNotePosition(card: RefObject<HTMLElement | null>, rect: Annotation['rect'], preferredWidth = 280, enabled = true, anchorLayer?: HTMLElement, actionPoint?: { x: number; y: number }) {
+export function usePdfNotePosition(card: RefObject<HTMLElement | null>, rect: Annotation['rect'], preferredWidth = 280, enabled = true, anchorLayer?: HTMLElement, actionPoint?: { x: number; y: number }, keepVisible = false) {
   useLayoutEffect(() => {
     if (!enabled) return;
     const element = card.current!, layer = anchorLayer ?? element.closest<HTMLElement>('.note-layer')!, viewport = layer.closest<HTMLElement>('.pdf-container,.document-scroll')!;
     if (!viewport) return;
     let frame = 0;
+    const visibility = (visible: boolean) => {
+      if (keepVisible) element.toggleAttribute('data-offscreen', !visible);
+      else element.style.visibility = visible ? 'visible' : 'hidden';
+    };
     const place = () => {
       const pageElement = layer.closest('.page,.document-page-wrap');
-      if (!layer.isConnected || !pageElement) { element.style.visibility = 'hidden'; return; }
+      if (!layer.isConnected || !pageElement) { visibility(false); return; }
       const page = layer.getBoundingClientRect(), visiblePage = pageElement.getBoundingClientRect(), view = viewport.getBoundingClientRect();
       const left = (anchorLayer ? view.left : Math.max(page.left, view.left)) + 8, right = (anchorLayer ? view.right : Math.min(page.right, view.right)) - 8;
       const top = (anchorLayer ? view.top : Math.max(page.top, view.top)) + 8, bottom = (anchorLayer ? view.bottom : Math.min(page.bottom, view.bottom)) - 8;
       const anchor = { left: page.left + rect[0] * page.width, right: page.left + rect[2] * page.width, top: page.top + rect[1] * page.height, bottom: page.top + rect[3] * page.height };
       const visible = right > left && bottom > top && anchor.bottom >= Math.max(top, visiblePage.top) && anchor.top <= Math.min(bottom, visiblePage.bottom) && anchor.right >= Math.max(left, visiblePage.left) && anchor.left <= Math.min(right, visiblePage.right);
-      element.style.visibility = visible ? 'visible' : 'hidden';
+      visibility(visible);
       if (!visible) return;
       const width = Math.min(preferredWidth, right - left);
       element.style.width = `${width}px`;
@@ -93,7 +97,7 @@ function usePdfNotePosition(card: RefObject<HTMLElement | null>, rect: Annotatio
     viewport.addEventListener('scroll', schedule); window.addEventListener('resize', schedule);
     place();
     return () => { observer.disconnect(); cancelAnimationFrame(frame); viewport.removeEventListener('scroll', schedule); window.removeEventListener('resize', schedule); };
-  }, [card, enabled, preferredWidth, anchorLayer, rect[0], rect[1], rect[2], rect[3], actionPoint?.x, actionPoint?.y]);
+  }, [card, enabled, preferredWidth, anchorLayer, rect[0], rect[1], rect[2], rect[3], actionPoint?.x, actionPoint?.y, keepVisible]);
 }
 
 export function NoteAttachButton({ number, ai = false, selected, disabled, destination, onClick }: {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { CitationEvidence, CitationSuggestion, CitationVerdict, EvidenceMark } from '../shared.ts';
+import type { CitationEvidence, CitationSuggestion, CitationVerdict, CitingSentence, EvidenceMark, LibraryReport } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import { t, tn } from './i18n.ts';
 import './evidence-marks.css';
@@ -14,14 +14,16 @@ import './evidence-marks.css';
 type Load = <T>(route: string) => Promise<T>;
 export type EvidenceFinding = EvidenceMark['findings'][number];
 export type EvidenceSuggestion = NonNullable<EvidenceMark['suggestion']>;
-export type OpenEvidence = (target: { entry: string; hash: string; key: string }, evidence?: CitationEvidence) => void;
-export interface EvidenceActions { open?: OpenEvidence; cite?: (suggestion: EvidenceSuggestion) => void; dismiss?: (suggestion: EvidenceSuggestion) => void }
+export type OpenEvidence = (target: { entry: string; hash: string; key: string; workId?: string }, evidence?: CitationEvidence) => void;
+export type CiteSuggestion = (suggestion: CitationSuggestion) => Promise<void>;
+export type Withdraw = (id: string, key: string) => Promise<void>;
+export interface EvidenceActions { open?: OpenEvidence; cite?: CiteSuggestion; dismiss?: (suggestion: EvidenceSuggestion) => void; withdraw?: Withdraw }
 export type Segment = CitationVerdict | 'suggested';
 type Rect = [number, number, number, number];
 
 /** The marks of the PDF build on screen, read again while a quick check runs,
  * when the window comes back into focus, and when the Library changes them. */
-export function useEvidenceMarks(projectId: string, buildKey: string | undefined, load: Load, enabled = true) {
+export function useEvidenceMarks(projectId: string, buildKey: string | undefined, load: Load, visibleChecks: string, enabled = true) {
   // Marks belong to one build: a reflowed PDF never shows another build's.
   const [shown, setShown] = useState<{ key: string; marks: EvidenceMark[] }>({ key: '', marks: [] }), [round, setRound] = useState(0);
   useEffect(() => {
@@ -44,11 +46,17 @@ export function useEvidenceMarks(projectId: string, buildKey: string | undefined
     };
     void read();
     return () => { live = false; clearTimeout(timer); };
-  }, [projectId, buildKey, load, enabled, round]);
+  }, [projectId, buildKey, load, enabled, round, visibleChecks]);
   return enabled && shown.key === buildKey ? shown.marks : [];
 }
 /** Sent when findings or suggestions change, so the paper's marks follow. */
 export const EVIDENCE_CHANGED = 'papilot:evidence';
+
+export function canCheckCitations(report: LibraryReport) {
+  if (report.uncited > 0) return true;
+  const keys = new Set(report.entries.filter(entry => report.library.entries[entry.id]?.pdf).map(entry => entry.key));
+  return report.citations.some(sentence => sentence.keys.some(key => keys.has(key) && !sentence.findings[key]?.author));
+}
 
 const ORDER: Segment[] = ['unsupported', 'partial', 'unclear', 'suggested', 'supported'];
 const ICON: Record<Segment, string> = { supported: 'check', partial: 'minus', unsupported: 'close', unclear: 'question', suggested: 'plus' };
@@ -149,10 +157,44 @@ export function CitedSentence({ text }: { text: string }) {
   return <>{parts}</>;
 }
 
+export function EvidenceText({ item }: { item: CitationEvidence }) {
+  if (item.kind) return <span className="evidence-location">
+    {item.kind === 'region' ? t('Area on p. {page}', { page: item.page }) : t('Note on p. {page}', { page: item.page })}
+    {item.comment && <> <span>{item.comment}</span></>}
+  </span>;
+  return <><q>{item.quote}</q><span className="library-evidence-page">{t('p. {page}', { page: item.page })}</span></>;
+}
+
 const quoteButton = (evidence: CitationEvidence, index: number, onClick: () => void) => <button key={index} type="button" className="evidence-quote" onClick={onClick}>
-  <q>{evidence.quote}</q><span>{t('p. {page}', { page: evidence.page })}</span>
+  <EvidenceText item={evidence}/>
 </button>;
 const checkedBy = (by?: string) => by ? t('Quick check by {model}', { model: by }) : t('Checked by an agent');
+
+export function AuthorEvidence({ id, citeKey, withdraw, stale, choose }: {
+  id: string; citeKey: string; withdraw?: Withdraw; stale?: boolean; choose?: () => void;
+}) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  return <>
+    <span>{stale ? t('Your evidence is from an earlier PDF. Remove it to allow a new check.') : t('Your evidence')}</span>
+    {stale && choose && <button type="button" data-opener={'choose:' + id} className="button secondary compact" disabled={busy} onClick={choose}>{t('Choose new evidence')}</button>}
+    {withdraw && <button type="button" className="button ghost compact" disabled={busy} onClick={() => {
+      setBusy(true); setError('');
+      void withdraw(id, citeKey).catch(e => setError(e.message)).finally(() => setBusy(false));
+    }}>{t('Remove evidence')}</button>}
+    {error && <span role="alert" className="inline-error">{error}</span>}
+  </>;
+}
+
+export function CiteButton({ suggestion, cite, close }: { suggestion: CitationSuggestion; cite: CiteSuggestion; close?: () => void }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  return <>
+    <button type="button" className="button secondary compact" disabled={busy} onClick={() => {
+      setBusy(true); setError('');
+      void cite(suggestion).then(close, e => setError(e.message)).finally(() => setBusy(false));
+    }}>{busy ? t('Adding to bibliography…') : suggestion.workId ? t('Add and ask an agent to cite it') : t('Ask an agent to cite it')}</button>
+    {error && <span role="alert" className="inline-error">{error}</span>}
+  </>;
+}
 
 /** The paper's PDF: each sentence of the paragraph with its verdicts, and a
  * sentence citing nothing with the work it could cite. */
@@ -164,9 +206,10 @@ export function PaperEvidence({ marks, actions, focus }: { marks: EvidenceMark[]
       <p className="evidence-sentence-text"><CitedSentence text={mark.sentence}/></p>
       {mark.suggestion ? <SuggestionRow suggestion={mark.suggestion} actions={actions} close={close}/>
         : [...mark.findings].sort((a, b) => ORDER.indexOf(a.verdict) - ORDER.indexOf(b.verdict)).map(finding => <div key={finding.key} className="evidence-row" data-verdict={finding.verdict}>
-          <p className="evidence-row-head"><VerdictLabel verdict={finding.verdict} title={checkedBy(finding.by)}/><span className="evidence-work">{finding.title || finding.key}</span></p>
+          <p className="evidence-row-head"><VerdictLabel verdict={finding.verdict} title={finding.author ? t('Your evidence') : checkedBy(finding.by)}/><span className="evidence-work">{finding.title || finding.key}</span></p>
           {finding.note && <p className="evidence-note">{finding.note}</p>}
           {finding.evidence.map((evidence, index) => quoteButton(evidence, index, () => { close(); actions.open?.(finding, evidence); }))}
+          {finding.author && <div className="evidence-actions"><AuthorEvidence id={mark.id} citeKey={finding.key} withdraw={actions.withdraw}/></div>}
         </div>)}
     </li>)}</ol>}/>;
 }
@@ -175,9 +218,10 @@ function SuggestionRow({ suggestion, actions, close }: { suggestion: EvidenceSug
   return <div className="evidence-row" data-verdict="suggested">
     <p className="evidence-row-head"><VerdictLabel verdict="suggested" title={checkedBy(suggestion.by)}/><span className="evidence-work">{suggestion.title || suggestion.key}</span></p>
     {suggestion.note && <p className="evidence-note">{suggestion.note}</p>}
-    {suggestion.evidence.map((evidence, index) => quoteButton(evidence, index, () => { close(); actions.open?.({ entry: suggestion.entry, hash: suggestion.pdf, key: suggestion.key }, evidence); }))}
+    {suggestion.workId && <p className="evidence-note">{t('Not yet in this paper’s bibliography.')}</p>}
+    {suggestion.evidence.map((evidence, index) => quoteButton(evidence, index, () => { close(); actions.open?.({ entry: suggestion.entry, hash: suggestion.pdf, key: suggestion.key, workId: suggestion.workId }, evidence); }))}
     <div className="evidence-actions">
-      {actions.cite && <button type="button" className="button secondary compact" onClick={() => { close(); actions.cite!(suggestion); }}>{t('Ask an agent to cite it')}</button>}
+      {actions.cite && <CiteButton suggestion={suggestion} cite={actions.cite} close={close}/>}
       {actions.dismiss && <button type="button" className="button ghost compact" onClick={() => { close(); actions.dismiss!(suggestion); }}>{t('Dismiss')}</button>}
     </div>
   </div>;
@@ -200,8 +244,14 @@ export function SourceEvidence({ uses, onShow }: { uses: SourceUse[]; onShow?: (
     </li>)}</ol>}/>;
 }
 
+/** A single check can cover several commands, even on different lines. */
+export function citationLines(sentence: CitingSentence, key: string) {
+  const lines = sentence.locations?.filter(place => place.key === key).map(place => place.line);
+  return lines?.length ? [...new Set(lines)] : [sentence.line];
+}
+
 /** The passages of one work the paper relies on: its findings' evidence and the suggestions to cite it. */
-export function sourceUses(key: string, sentences: { id: string; sentence: string; file: string; line: number; findings: Record<string, { verdict: CitationVerdict; note: string; evidence: CitationEvidence[]; by?: string; stale?: boolean }> }[], suggestions: CitationSuggestion[]): SourceUse[] {
+export function sourceUses(key: string, sentences: CitingSentence[], suggestions: CitationSuggestion[]): SourceUse[] {
   const uses: SourceUse[] = [];
   const add = (sentenceId: string, base: Omit<SourceUse, 'id' | 'page' | 'rects' | 'sentenceId'>, evidence: CitationEvidence[]) => evidence.forEach((item, index) => {
     const page = item.marks[0]?.page;
@@ -209,8 +259,8 @@ export function sourceUses(key: string, sentences: { id: string; sentence: strin
   });
   for (const sentence of sentences) {
     const finding = sentence.findings[key];
-    if (finding && !finding.stale) add(sentence.id, { sentence: sentence.sentence, file: sentence.file, line: sentence.line, verdict: finding.verdict, note: finding.note, by: finding.by }, finding.evidence);
+    if (finding && !finding.stale) add(sentence.id, { sentence: sentence.sentence, file: sentence.file, line: citationLines(sentence, key)[0], verdict: finding.verdict, note: finding.note, by: finding.by }, finding.evidence);
   }
-  for (const suggestion of suggestions) if (suggestion.key === key) add(`suggest:${suggestion.id}`, { sentence: suggestion.sentence, file: suggestion.file, line: suggestion.line, verdict: 'suggested', note: suggestion.note, by: suggestion.by }, suggestion.evidence);
+  for (const suggestion of suggestions) if (!suggestion.workId && suggestion.key === key) add(`suggest:${suggestion.id}`, { sentence: suggestion.sentence, file: suggestion.file, line: suggestion.line, verdict: 'suggested', note: suggestion.note, by: suggestion.by }, suggestion.evidence);
   return uses;
 }

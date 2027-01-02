@@ -89,6 +89,7 @@ try {
       if (url.searchParams.get('metadata') === '1') return json({ url: `${url.pathname}?round=${url.searchParams.get('round')}&build=fixture` });
       return route.fulfill({ contentType: 'application/pdf', body: pdf });
     }
+    if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
     throw Error(`Unexpected app request: ${url.pathname}`);
   });
   await page.route('**/review/**', async route => {

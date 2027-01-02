@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import type { LibraryWorkCite, LibraryWorkCited } from '../shared.ts';
+import type { CitationLibrary } from './source-library.ts';
 import { createPortal } from 'react-dom';
 import type { BuildProblem, ManuscriptBuild, ManuscriptProblems, ProjectSearchHit, SourceCompletionContext, SourceFile, SourcePlace, SourceSave, TaskSourceSave } from '../shared.ts';
 import type { PdfHandle, PdfPassage, Rect, Target } from './pdf-view.tsx';
@@ -36,55 +38,75 @@ const uuid = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(ne
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const DRAFTS = 10, DRAFT_SIZE = 1_000_000, MEMORY_DRAFTS = 4;
 
-// Unsaved drafts survive closing the tab and reloading the page, for the same
-// version of the same file. Very large files keep theirs in memory for this
-// tab session so switching pages (Library, Git) does not discard them.
+// Unsaved drafts survive closing the tab and reloading the page. Bibliographies
+// also keep the original text for undo, and this window's own copy in memory:
+// another window can replace or clear the shared one. Very large files stay only
+// in memory so switching pages (Library, Git) does not discard them.
 const draftPrefix = (project: string) => `papilot:source-draft:${project}:`;
 const draftKey = (project: string, file: string) => draftPrefix(project) + file;
-const memoryDrafts = new Map<string, { revision: string; text: string }>();
+interface StoredDraft { revision: string; text: string; at: number; original?: string }
+const memoryDrafts = new Map<string, StoredDraft>();
+const bibliography = (file: string) => /\.bib$/i.test(file);
+// Never the revision of a file, so the server refuses a save made from it.
+const unknownRevision = '0'.repeat(64);
+const bibliographyChanged = () => t('The bibliography changed. Your draft is shown. Copy your edits before loading the current file.');
 function clearDraft(project: string, file: string) {
-  const key = draftKey(project, file);
-  browserStorage.removeItem(key);
+  const key = draftKey(project, file), own = memoryDrafts.get(key);
   memoryDrafts.delete(key);
+  // Another window's draft stays recoverable.
+  if (own && own.at !== storedDraft(key)?.at) return;
+  browserStorage.removeItem(key);
 }
-function hasNewerDraft(key: string, revision: string, at: number) {
+function storedDraft(key: string): StoredDraft | undefined {
   try {
-    const draft = JSON.parse(browserStorage.getItem(key) || 'null');
-    return Boolean(draft && draft.revision === revision && typeof draft.at === 'number' && draft.at > at);
-  } catch { return false; }
+    const draft = memoryDrafts.get(key) ?? JSON.parse(browserStorage.getItem(key) || 'null');
+    if (typeof draft?.text !== 'string') return;
+    // Old conflicted drafts recorded the incoming revision, not their own.
+    // An unknown revision must never match the file on disk.
+    if (bibliography(key) && (draft.conflict || typeof draft.original !== 'string' || typeof draft.revision !== 'string')) {
+      return { text: draft.text, revision: unknownRevision, at: draft.at };
+    }
+    if (typeof draft.revision === 'string') return draft;
+  } catch { /* No readable draft. */ }
 }
 function keepDraft(project: string, file: SourceFile, text: string, at = Date.now()) {
   const key = draftKey(project, file.file);
-  if (hasNewerDraft(key, file.revision, at)) return;
+  const previous = storedDraft(key);
+  if (previous?.revision === file.revision && previous.at > at) return;
   if (text === file.text) { clearDraft(project, file.file); return; }
+  const draft: StoredDraft = { revision: file.revision, text, at };
+  if (bibliography(file.file)) draft.original = file.text;
   if (text.length > DRAFT_SIZE) {
-    browserStorage.removeItem(key);
-    memoryDrafts.delete(key);
-    memoryDrafts.set(key, { revision: file.revision, text });
-    while (memoryDrafts.size > MEMORY_DRAFTS) {
-      const oldest = memoryDrafts.keys().next().value;
-      if (oldest !== undefined) memoryDrafts.delete(oldest);
-    }
+    clearDraft(project, file.file);
+    memoryDrafts.set(key, draft);
+    const large = [...memoryDrafts].filter(([, kept]) => kept.text.length > DRAFT_SIZE);
+    if (large.length > MEMORY_DRAFTS) memoryDrafts.delete(large[0][0]);
     return;
   }
   memoryDrafts.delete(key);
-  browserStorage.setItem(key, JSON.stringify({ revision: file.revision, text, at }));
+  if (bibliography(file.file)) memoryDrafts.set(key, draft);
+  browserStorage.setItem(key, JSON.stringify(draft));
   const kept = browserStorage.keys().filter(name => name.startsWith(draftPrefix(project))).map(name => {
     try { return { name, at: Number(JSON.parse(browserStorage.getItem(name) || '{}').at) || 0 }; } catch { return { name, at: 0 }; }
   }).sort((a, b) => b.at - a.at);
   for (const old of kept.slice(DRAFTS)) browserStorage.removeItem(old.name);
 }
-function readDraft(project: string, file: SourceFile): string | null {
-  const key = draftKey(project, file.file);
-  const memory = memoryDrafts.get(key);
-  if (memory) {
-    if (memory.revision === file.revision) return memory.text;
-    memoryDrafts.delete(key);
+
+// Appending would advance the revision behind an unsaved .bib buffer.
+// Flush pending keystrokes first, including a detached editor's.
+export function requireSavedBibliography(project: string, file: string) {
+  window.dispatchEvent(new Event('papilot:flush-source'));
+  const key = draftKey(project, file);
+  if (storedDraft(key)) {
+    throw new Error(t('Save your changes to {file} before adding a citation.', { file }));
   }
-  try {
-    const draft = JSON.parse(browserStorage.getItem(key) || 'null');
-    return draft && draft.revision === file.revision && typeof draft.text === 'string' ? draft.text : null;
-  } catch { return null; }
+}
+
+export async function addLibraryCitation(api: Api, workId: string, target: LibraryWorkCite) {
+  requireSavedBibliography(target.projectId, target.file);
+  const result = await api<LibraryWorkCited>('/library/works/' + encodeURIComponent(workId) + '/bibliography', target);
+  if (result.added) window.dispatchEvent(new CustomEvent('papilot:bibliography', { detail: result }));
+  return result;
 }
 
 export type SourceJump = (reader: PdfHandle) => void;
@@ -96,6 +118,7 @@ interface Edit {
   state: 'loading' | 'ready' | 'missing' | 'failed';
   file?: SourceFile;
   error?: string;
+  citation?: { text: string; error?: boolean };
   saving?: boolean;
   // The build of the last save, of `file`, recognized by the working tree it
   // compiles; `before` is the tree of the build shown when the save began,
@@ -106,7 +129,7 @@ interface Edit {
 // mark, and lines to flash.
 // Lines to flash can still be on their way: they flash once known, unless
 // they turn out to be none.
-interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; hit?: ProjectSearchHit; flash?: Lines[] | Promise<Lines[] | null> }
+interface Reveal { lines: Lines; savedLine?: boolean; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; hit?: ProjectSearchHit; flash?: Lines[] | Promise<Lines[] | null> }
 
 export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, liveFile, liveAll, onProblems, onLine, onShowInPdf, onTaskSaved, onDockBack, review }: {
   api: Api; projectId: string;
@@ -167,7 +190,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const editor = useRef<SourceCodeEditor | null>(null), host = useRef<HTMLDivElement | null>(null);
   const completions = useRef<SourceCompletionContext | null>(null);
   const completionRequest = useRef(0);
-  const refreshCompletions = (fromSave = false) => {
+  const refreshCompletions = async (fromSave = false) => {
     if (!projectId || isPlayground) return;
     const owner = ++completionRequest.current, ownerScope = scope;
     if (fromSave) editor.current?.beginCompletionRefresh();
@@ -176,7 +199,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     if (build?.document) params.set('document', build.document);
     const queryString = params.toString();
     const route = `/projects/${encodeURIComponent(projectId)}/manuscript/completions${queryString ? `?${queryString}` : ''}`;
-    void api<SourceCompletionContext>(route).then(data => {
+    await api<SourceCompletionContext>(route).then(data => {
       if (completionRequest.current !== owner || currentScope.current !== ownerScope) return;
       completions.current = data;
       editor.current?.setCompletions(data);
@@ -213,9 +236,21 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   };
   const removedFile = useRef<{ file: string; scope: string } | null>(null);
   const refreshToken = useRef(0);
-  const liveVersion = useRef('');
-  liveVersion.current = `${build?.workingTree ?? ''}:${build?.tree ?? ''}:${head ?? ''}:${version ?? ''}`;
+  const [append, setAppend] = useState(0);
   useEffect(() => {
+    const appended = (event: Event) => {
+      const { projectId, file } = (event as CustomEvent<LibraryWorkCited>).detail;
+      if (projectId === scope && (latest.current?.file?.file === file || latest.current?.state === 'loading')) setAppend(n => n + 1);
+    };
+    window.addEventListener('papilot:bibliography', appended);
+    return () => window.removeEventListener('papilot:bibliography', appended);
+  }, [scope]);
+  const liveVersion = useRef('');
+  liveVersion.current = `${build?.workingTree ?? ''}:${build?.tree ?? ''}:${head ?? ''}:${version ?? ''}:${append}`;
+  useEffect(() => {
+    // A Library shortcut can open the next paper's main.tex in this same
+    // effect pass, before React commits the reset of the previous editor.
+    latest.current = null;
     setEdit(null); setDirty(false); setDraft(null); followed.current = ''; request.current++;
     refreshToken.current++;
     removedFile.current = null;
@@ -235,10 +270,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const flush = () => actions.current.flushDraft();
     const hidden = () => { if (document.visibilityState === 'hidden') flush(); };
     window.addEventListener('pagehide', flush);
+    window.addEventListener('papilot:flush-source', flush);
     window.addEventListener('papilot:playground-reset', flush);
     document.addEventListener('visibilitychange', hidden);
     return () => {
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener('papilot:flush-source', flush);
       window.removeEventListener('papilot:playground-reset', flush);
       document.removeEventListener('visibilitychange', hidden);
     };
@@ -253,6 +290,27 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // The editor is created with its tab, and asks for whatever is current
   // through these, which change on every render.
   const actions = useRef<{ save: () => void; forward?: () => void; escape: () => boolean; typed: () => void; settleTyping: () => void; flushDraft: () => void; line: (line: number) => void; sync: () => void }>({ save: () => {}, escape: () => false, typed: () => {}, settleTyping: () => {}, flushDraft: () => {}, line: () => {}, sync: () => {} });
+  // The append route writes the paper, never a task's isolated worktree.
+  const library = useRef<CitationLibrary | undefined>(undefined);
+  const refreshPaper = useRef(refreshCompletions); refreshPaper.current = refreshCompletions;
+  library.current = useMemo<CitationLibrary | undefined>(() => {
+    if (isPlayground || taskId || !projectId) return;
+    return {
+      loadPaper: () => refreshPaper.current(),
+      find: (query, signal) => api('/projects/' + encodeURIComponent(projectId) + '/library/citable?q=' + encodeURIComponent(query), undefined, signal),
+      async add(work, file) {
+        const cited = await addLibraryCitation(api, work.workId, { file, projectId, key: work.key });
+        if (scope === currentScope.current) void refreshPaper.current();
+        return cited;
+      },
+      notify(text, error) { if (scope === currentScope.current) update(value => ({ ...value, citation: { text, error } })); },
+    };
+  }, [api, projectId, scope, taskId]);
+  useEffect(() => {
+    if (!edit?.citation) return;
+    const timer = setTimeout(() => update(value => ({ ...value, citation: undefined })), 6500);
+    return () => clearTimeout(timer);
+  }, [edit?.citation]);
   // One callback for the tab's whole life: a new one on each render would
   // make React detach and attach the editor every time.
   const mount = useRef((element: HTMLDivElement | null) => {
@@ -271,6 +329,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (host.current !== element || editor.current) return;
       editor.current = new SourceCodeEditor({
         parent: element, label: t('Edit source'),
+        library: () => library.current,
         onChange: () => actions.current.typed(), onSave: () => actions.current.save(), onEscape: () => actions.current.escape(),
         onShowInPdf: () => {
           if (!actions.current.forward) return false;
@@ -287,7 +346,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
 
   // Bring the editor to the current file version and show what is pending.
   function sync() {
-    const view = editor.current, current = latest.current, file = current?.file;
+    const view = editor.current, current = latest.current;
+    let file = current?.file;
     if (!view || !file) return;
     const held = shown.current;
     const bufferChanged = !held || held.file !== file.file || shownScope.current !== scope
@@ -306,26 +366,42 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         keepDraft(shownScope.current, held, view.text, draftEditedAt.current);
         draftPending.current = false;
       }
-      // A kept draft comes back as one edit over the file on disk, which ⌘Z undoes.
-      const draft = file.readOnly || !bufferChanged ? null : readDraft(scope, file);
+      // Undo returns to the version the author edited. A subsequent save
+      // must name that same revision, even after the file changed on disk.
+      const draft = bufferChanged && !file.readOnly ? storedDraft(draftKey(scope, file.file)) : undefined;
+      if (draft && bibliography(file.file) && (draft.revision !== file.revision || draft.original !== file.text)) {
+        const revision = draft.revision === file.revision ? unknownRevision : draft.revision;
+        file = { ...file, revision, text: draft.original ?? file.text };
+        update(value => ({ ...value, file, error: bibliographyChanged() }));
+      }
       view.load(file.text, file.base, file.file);
-      if (draft !== null && draft !== file.text) {
+      if (draft && (bibliography(file.file) || draft.revision === file.revision) && draft.text !== file.text) {
         restoring.current = true;
-        try { view.replace(draft); } finally { restoring.current = false; }
+        try { view.replace(draft.text); } finally { restoring.current = false; }
       }
       draftPending.current = false;
     } else if (held.base !== file.base) view.setBase(file.base);
-    const compile = current.compile;
+    const compile = current?.compile;
     view.setProblems(compile?.state === 'failed' && compile.file === file.file
       ? (compile.fileErrorLines ?? (compile.problems ?? []).flatMap(problem => problem.line ?? [])) : []);
     shown.current = file;
     shownScope.current = scope;
     view.setReadOnly(Boolean(current?.saving || file.readOnly));
-    setDirty(!file.readOnly && view.text !== file.text);
-    syncDraft(file.file, view.text, view.text !== file.text);
+    const text = view.text;
+    setDirty(!file.readOnly && text !== file.text);
+    syncDraft(file.file, text, text !== file.text);
     const reveal = pending.current;
     if (reveal) {
       pending.current = null;
+      // File links use saved line numbers, even when a draft just came back.
+      if (reveal.savedLine) {
+        const line = text === file.text ? reveal.lines[0] : view.draftLine(file.text, reveal.lines[0]);
+        if (line !== null) {
+          reveal.lines = [line, line + 1];
+          reveal.flash = [reveal.lines];
+        }
+      }
+      // A file just shown opens at the place; one already open glides there.
       // Search jumps to the exact column, even deep in a wrapped line.
       view.reveal(reveal.lines, { ...reveal, smooth: !loaded && !reveal.hit });
       if (reveal.caret) view.focus();
@@ -425,7 +501,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // Another file, or the same one at another version/mode, replaces what is open
   // only when it is not the version already there.
   const replaces = (current: SourceFile | undefined, next: SourceFile) =>
-    current && current.file === next.file && current.revision === next.revision && Boolean(current.readOnly) === Boolean(next.readOnly) && current.round === next.round
+    current && current.file === next.file && (current.revision === next.revision || (bibliography(current.file) && unsaved()))
+      && Boolean(current.readOnly) === Boolean(next.readOnly) && current.round === next.round
       ? current
       : next;
 
@@ -540,7 +617,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       const text = view.text, targetScope = shownScope.current, editedAt = draftEditedAt.current, editVersion = edits.current;
       setDirty(text !== file.text);
       syncDraft(file.file, text, text !== file.text);
-      if (latest.current?.error) update(value => ({ ...value, error: undefined }));
+      if (latest.current?.error && latest.current.error !== bibliographyChanged()) update(value => ({ ...value, error: undefined }));
       clearTimeout(typing.current.timer);
       typing.current.timer = setTimeout(() => {
         typing.current.timer = undefined;
@@ -615,6 +692,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const { file } = current, before = shownBuild.current?.tree, beforeFailure = shownBuild.current?.failureId, owner = request.current, again = lastSave.current;
     const id = again && again.scope === scope && again.file === file.file && again.revision === file.revision && again.text === text ? again.id : uuid();
     lastSave.current = { scope, file: file.file, revision: file.revision, text, id };
+    // Typing clears an old message, so it must not land after this save's own.
+    settleTyping();
     saving.current = true;
     update(value => ({ ...value, saving: true, error: undefined }));
     try {
@@ -670,12 +749,13 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
 
   // The file as it is on disk now, without the draft.
   async function reload() {
-    const current = latest.current?.file, owner = request.current, settle = settler();
+    const current = latest.current?.file, owner = request.current, settle = settler(), typed = edits.current;
     if (!current) return;
     refreshToken.current++;
     try {
       const file = await read(current.file);
-      if (request.current !== owner || currentScope.current !== scope) return;
+      // Text typed while the file was read is newer than the request to drop the draft.
+      if (request.current !== owner || currentScope.current !== scope || edits.current !== typed) return;
       typing.current.window?.cancelAnimationFrame(typing.current.frame);
       clearTimeout(typing.current.wait);
       typing.current.pending = undefined;
@@ -683,7 +763,11 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       typing.current.timer = undefined;
       draftPending.current = false;
       clearDraft(scope, current.file);
-      shown.current = null;
+      if (bibliography(file.file)) {
+        // Loading disk explicitly must not restore another window's draft.
+        editor.current?.load(file.text, file.base, file.file);
+        shown.current = file;
+      } else shown.current = null;
       settle(value => ({ ...value, error: undefined, file }));
     } catch (error) { settle(value => ({ ...value, error: message(error) })); }
   }
@@ -747,7 +831,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       settle(value => value.file?.file === current.file ? { ...value, state: 'failed', error: message(error), file: undefined, compile: undefined } : value);
     });
     return () => { refreshToken.current++; };
-  }, [build?.workingTree, build?.tree, head, version]);
+  }, [build?.workingTree, build?.tree, head, version, append]);
 
   // Follow the build of the last save. It succeeded when its tree compiled,
   // or a newer working tree did: one built after the save began, never the
@@ -879,7 +963,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
      *  line (0-based), shows that line. A search hit selects just its text. */
     openFile: (file: string, line?: number, hit?: ProjectSearchHit) => {
       if (hit) void openAt(file, { lines: [hit.line, hit.line + 1], mark: false, caret: true, hit });
-      else if (line !== undefined) void openAt(file, { lines: [line, line + 1], mark: false, caret: true, flash: [[line, line + 1]] });
+      else if (line !== undefined) void openAt(file, { lines: [line, line + 1], savedLine: true, mark: false, caret: true });
       else if (latest.current?.file?.file !== file || latest.current.state !== 'ready') void openAt(file, { lines: [0, 1], mark: false, caret: true });
     },
     passage: edit?.anchor ? { page: edit.anchor.page, marks: edit.anchor.marks } as PdfPassage : undefined,
@@ -935,6 +1019,7 @@ function SourcePanel({ edit, name, dirty, touchBar, locate, notice, mount, block
     </header>}
     {notice && <p className="source-panel-note" role="status">{notice}</p>}
     {file?.readOnly && <p className="source-panel-note" role="status">{t('Read-only')}</p>}
+    {file && edit.citation && <p className={edit.citation.error ? 'source-panel-error' : 'source-panel-note'} role={edit.citation.error ? 'alert' : 'status'}>{edit.citation.text}</p>}
     {file?.drifted && <p className="source-panel-note">{t('This passage changed after the PDF was compiled. It is shown as it is now.')}</p>}
     {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No source was found here. Click a line of text instead.')}</p>}
     {blocked && <p className="source-panel-error" role="alert">{t('Allow pop-ups for Papilot to open a window.')}</p>}

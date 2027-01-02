@@ -69,6 +69,7 @@ await page.route('**/api/**', async route => {
     items.get(taskId).push({ id: body.requestKey, taskId, type: 'user', text: body.text, createdAt: Date.now(), meta: { attachments: body.attachments.map(id => { const { bytes, ...file } = files.get(id); return file; }) } });
     return json({ ok: true });
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error(`Unexpected API request: ${url.pathname}`);
 });
 try {

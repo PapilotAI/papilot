@@ -17,7 +17,7 @@ export interface SidebarUndoItem {
 export interface SidebarNavigation {
   navSeq: number;
   archiveSeq: number;
-  page: 'manuscript' | 'library' | 'git';
+  page: 'manuscript' | 'library' | 'references' | 'git';
   projectId: string;
   selected: string;
 }

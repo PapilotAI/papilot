@@ -50,6 +50,7 @@ await page.route('**/api/**', async route => {
     const task = { ...body, name: body.id, title: body.title, status: 'queued', createdAt: Date.now(), updatedAt: Date.now(), review: null };
     snapshot.tasks.push(task); return json(task);
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected request ${url.pathname}`);
 });
 const openNotes = async () => {

@@ -22,6 +22,7 @@ import {
   scanBufferMacros,
   shouldActivateAfterCompletion,
 } from '../src/web/source-completions.ts';
+import { libraryCompletionSource } from '../src/web/source-library.ts';
 import { extractTexLabels, extractTexMacros, sourceCompletions } from '../src/server/manuscript-completions.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
@@ -87,6 +88,22 @@ function applyCompletion(doc: string, completion: Completion, from: number, to: 
   return { doc: state.doc.toString(), cursor: state.selection.main.head, tr: lastTr as Transaction | null };
 }
 
+test('library completions never request an overlong citation key', async () => {
+  const queries: string[] = [], limit = '𠮷'.repeat(1000);
+  for (const [file, prefix] of [['paper.tex', '\\cite{'], ['paper.typ', '@'], ['paper.md', '[@']]) {
+    const source = libraryCompletionSource(() => ({
+      async find(query) { queries.push(query); return { files: [], works: [] }; },
+      async add() { throw new Error('Unexpected insertion'); },
+      async loadPaper() {}, notify() {},
+    }), file, () => { throw new Error('Unexpected insertion'); });
+    for (const key of [limit + '界', limit]) {
+      const state = EditorState.create({ doc: prefix + key });
+      await source(new CompletionContext(state, state.doc.length, true));
+    }
+  }
+  assert.deepEqual(queries, [limit, limit, limit]);
+});
+
 test('plain English prose, escaped backslashes, comments, and non-markup files never trigger completions', () => {
   assert.equal(query('Pelicans glide smoothly over the water'), null);
   assert.equal(query('Pelicans glide smoothly', { explicit: true }), null);
@@ -144,7 +161,7 @@ test('citation commands complete project bibliography keys including multi-key l
     assert.ok(res && 'options' in res, `${prefix} activates completion`);
     assert.equal(res.from, prefix.length);
     assert.deepEqual(res.options.map(o => o.label), ['vaswani2017', 'devlin2019', 'knuth1984']);
-    assert.equal(res.options[0].detail, '2017 · Attention Is All You Need');
+    assert.equal(res.options[0].detail, '2017 Attention Is All You Need');
   }
 
   const multi = query('\\cite{vaswani2017, de');

@@ -2560,7 +2560,7 @@ async function checkUndoContext() {
   const row = page.locator('[data-task="t-older"]');
   const undo = page.locator('.sidebar-undo-button');
   const search = page.locator('.task-search input');
-  for (const origin of ['library', 'git']) {
+  for (const origin of ['references', 'git']) {
     const link = page.locator('.' + origin + '-link');
     await link.click();
     await expect(link).toHaveAttribute('aria-current', 'page');

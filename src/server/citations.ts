@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Library, LibraryInput } from './library.ts';
-import type { CitationEvidence, CitationFinding, CitationVerdict, CitingSentence } from '../shared.ts';
+import type { CitationEvidence, CitationEvidenceAdd, CitationFinding, CitationVerdict, CitingSentence, LibraryNote } from '../shared.ts';
 
 // Whether the works a paper cites say what its sentences claim. An agent
 // reads each citing sentence and the cited work's PDF and records a verdict
@@ -36,7 +36,11 @@ export class CitationChecks {
     fs.renameSync(temporary, this.file);
   }
   all() { return this.read(); }
-  set(sentence: string, key: string, finding: Stored) { this.write({ ...this.read(), [findingKey(sentence, key)]: finding }); }
+  set(sentence: string, key: string, finding: Stored) {
+    const findings = this.read(), id = findingKey(sentence, key);
+    if (findings[id]?.author && !finding.author) throw protectedFinding();
+    this.write({ ...findings, [id]: finding });
+  }
   /** The finding for a work a sentence cites, if any. */
   get(sentence: string, key: string): Stored | undefined { return this.read()[findingKey(sentence, key)]; }
   /** Forgets what one task found, when the task goes. */
@@ -66,6 +70,38 @@ export function citingReport(sentences: Sentence[], findings: Record<string, Sto
 
 export interface CitationRecord { id: string; key: string; verdict: string; evidence: { start: string; end: string }[]; note: string; expectedPdfHash?: string }
 const refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+const protectedFinding = () => Object.assign(new Error('The author chose this evidence. Only the author can take it back.'), { statusCode: 409, code: 'AUTHOR_EVIDENCE' });
+
+/** Snapshot the actual mark. A region or sticky note points at a page
+ * location without claiming that the author's comment is a PDF quote.
+ * position is the note's place, found before the paper and its findings were
+ * read: finding it takes a moment, and everything here is as of now. */
+export function authorEvidence(checks: CitationChecks, sentences: CitingSentence[], inputs: LibraryInput[], library: Library, record: CitationEvidenceAdd | Pick<CitationEvidenceAdd, 'id' | 'key'>, position?: Pick<LibraryNote, 'page' | 'rect' | 'rects'>) {
+  const sentence = sentences.find(item => item.id === record.id);
+  if (!sentence || !sentence.keys.includes(record.key)) throw refuse('Choose a sentence that still cites this work.');
+  const previous = checks.get(sentence.sentence, record.key);
+  if (!('noteId' in record)) {
+    if (!previous?.author) throw refuse('This citation has no evidence chosen by the author.');
+    checks.remove(sentence.sentence, record.key);
+    return;
+  }
+  if (!['supported', 'partial'].includes(record.verdict) || typeof record.noteId !== 'string' || !Number.isSafeInteger(record.noteUpdatedAt) || typeof record.pdfHash !== 'string' || (record.note !== undefined && typeof record.note !== 'string')) {
+    throw refuse('Choose a reading note and whether it supports the sentence fully or in part.');
+  }
+  const input = inputs.find(item => item.key === record.key);
+  const note = library.search.note(record.noteId);
+  if (!input || !note || note.workId !== library.works.match(input)) throw refuse('Choose a reading note on the cited work.');
+  if (!position || library.pdfOf(input)?.hash !== record.pdfHash) throw Object.assign(new Error('This note is on a different PDF. Choose a note on the current PDF.'), { statusCode: 409, code: 'STALE_PDF' });
+  if (note.updatedAt !== record.noteUpdatedAt) throw Object.assign(new Error('This note changed. Check it again before using it as evidence.'), { statusCode: 409, code: 'STALE_NOTE' });
+  const page = position.page + 1;
+  const item: CitationEvidence = { page, marks: (position.rects?.length ? position.rects : [position.rect]).map(rect => ({ page, rect })),
+    ...(note.kind === 'note' ? { quote: note.quote } : { quote: '', kind: note.kind, comment: note.comment }) };
+  const evidence = previous?.author && previous.pdf === record.pdfHash ? previous.evidence : [];
+  if (!evidence.some(old => old.kind === item.kind && old.comment === item.comment && old.quote === item.quote && JSON.stringify(old.marks) === JSON.stringify(item.marks))) evidence.push(item);
+  const finding = { author: true, verdict: record.verdict, note: record.note?.trim() ?? '', evidence, pdf: record.pdfHash, checkedAt: Date.now() };
+  checks.set(sentence.sentence, record.key, finding);
+  return finding;
+}
 
 /** Record what an agent found for one work a sentence cites: the evidence
  * is the PDF's lines from each start anchor to its end anchor. */
@@ -74,6 +110,7 @@ export async function recordCitation(sentences: CitingSentence[], inputs: Librar
   const sentence = sentences.find(item => item.id === record.id);
   if (!sentence) throw refuse(`No citing sentence has the ID ${record.id}; the paper may have changed. Use citations_list.`);
   if (!sentence.keys.includes(record.key)) throw refuse(`This sentence cites ${sentence.keys.join(', ')}, not ${record.key}.`);
+  if (checks.get(sentence.sentence, record.key)?.author) throw protectedFinding();
   if (!VERDICTS.includes(record.verdict as CitationVerdict)) throw refuse(`The verdict is one of ${VERDICTS.join(', ')}.`);
   const verdict = record.verdict as CitationVerdict;
   const input = inputs.find(item => item.key === record.key), found = input && library.pdfOf(input);

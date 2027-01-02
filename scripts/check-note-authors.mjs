@@ -54,6 +54,7 @@ try {
       if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [], commits: [], truncated: false });
       if (url.pathname.endsWith('/manuscript')) return json({ git, document: 'main.tex', build: { status: 'ready', key: 'pdf', document: 'main.tex', pages: [[612, 792], [612, 792]] }, annotations });
       if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
+      if (url.pathname.endsWith('/manuscript/evidence')) return json({ key: 'pdf', marks: [], running: false });
       if (url.pathname.endsWith('/manuscript/words')) return json(words[Number(url.searchParams.get('page'))]);
       throw Error(`Unexpected request ${url.pathname}`);
     });

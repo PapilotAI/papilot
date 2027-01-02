@@ -4,7 +4,7 @@ import { AgentPicker, type AgentOption } from './agent-picker.tsx';
 import { Icon } from './icons.tsx';
 import { t, tn } from './i18n.ts';
 import { formatModelDisplayName, formatModelSlug } from './model-search.ts';
-import { VerdictLabel, type Segment } from './evidence-marks.tsx';
+import { AuthorEvidence, canCheckCitations, citationLines, CiteButton, EvidenceText, EVIDENCE_CHANGED, VerdictLabel, type CiteSuggestion, type OpenEvidence, type Segment, type Withdraw } from './evidence-marks.tsx';
 import './citation-check.css';
 
 // A citation check is a task of its own, started when the author chooses:
@@ -17,15 +17,14 @@ import './citation-check.css';
 type Load = <T>(route: string, body?: unknown) => Promise<T>;
 export interface ModelChoice { agent: AgentId; model: string | null; effort: string | null }
 
-interface Row { id: string; verdict: Segment; sentence: string; place: string; work: string; note: string; evidence: CitationEvidence[]; entry: string; hash: string; key: string; suggestion?: string }
+interface Row { id: string; verdict: Segment; sentence: string; place: string; work: string; note: string; evidence: CitationEvidence[]; entry: string; hash: string; key: string; suggestion?: LibraryReport['suggestions'][number]; author?: string; stale?: boolean }
 const RANK: Record<Segment, number> = { unsupported: 0, partial: 1, unclear: 2, suggested: 3, supported: 4 };
 
 /** A check task's page: its progress, what it found, the model it checks
  * with, and whether the paper's PDF shows it. */
-export function CitationCheckView({ task, load, agents, lead, onOpen, onCite, reconnect }: {
+export function CitationCheckView({ task, load, agents, lead, onOpen, onCite, withdraw, reconnect }: {
   task: Task; load: Load; agents: AgentOption[]; lead?: React.ReactNode;
-  onOpen: (target: { entry: string; hash: string; key: string }, evidence?: CitationEvidence) => void;
-  onCite: (suggestion: LibraryReport['suggestions'][number]) => void;
+  onOpen: OpenEvidence; onCite: CiteSuggestion; withdraw: Withdraw;
   reconnect?: () => Promise<void>;
 }) {
   const check = task.citationCheck!, state = check.state, running = task.status === 'running';
@@ -33,11 +32,17 @@ export function CitationCheckView({ task, load, agents, lead, onOpen, onCite, re
   const [choice, setChoice] = useState<ModelChoice | null>(task.agent ? { agent: task.agent, model: task.model, effort: task.effort ?? null } : null);
   useEffect(() => { if (task.agent) setChoice({ agent: task.agent, model: task.model, effort: task.effort ?? null }); }, [task.agent, task.model, task.effort]);
   // The findings are read again as the run reports progress.
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRevision(n => n + 1);
+    window.addEventListener(EVIDENCE_CHANGED, refresh);
+    return () => window.removeEventListener(EVIDENCE_CHANGED, refresh);
+  }, []);
   useEffect(() => {
     let live = true;
     void load<LibraryReport>(`/projects/${task.projectId}/library?online=0`).then(value => { if (live) setReport(value); }, failure => { if (live) setError(failure instanceof Error ? failure.message : String(failure)); });
     return () => { live = false; };
-  }, [task.projectId, state?.done, task.status]);
+  }, [task.projectId, state?.done, task.status, revision]);
   const act = async (route: string, body: unknown = {}) => {
     setBusy(true); setError('');
     try { await load(`/tasks/${task.id}/citations/${route}`, body); }
@@ -50,20 +55,22 @@ export function CitationCheckView({ task, load, agents, lead, onOpen, onCite, re
   };
   const pdfOf = (entry: string) => report?.library.entries[entry]?.pdf?.hash ?? '';
   const rows: Row[] = !report ? [] : [
-    ...report.citations.flatMap(sentence => Object.entries(sentence.findings).filter(([, finding]) => finding.task === task.id && !finding.stale).map(([key, finding]) => {
+    ...report.citations.flatMap(sentence => Object.entries(sentence.findings).filter(([, finding]) => finding.author || finding.task === task.id && !finding.stale).map(([key, finding]) => {
       const { entry, title } = titleOf(key);
-      return { id: `${sentence.id}|${key}`, verdict: finding.verdict as CitationVerdict, sentence: sentence.sentence, place: `${sentence.file}:${sentence.line}`, work: title, note: finding.note, evidence: finding.evidence, entry, hash: pdfOf(entry), key };
+      return { id: `${sentence.id}|${key}`, author: finding.author ? sentence.id : undefined, stale: finding.stale, verdict: finding.verdict as CitationVerdict, sentence: sentence.sentence, place: `${sentence.file}:${citationLines(sentence, key).join(', ')}`, work: title, note: finding.note, evidence: finding.evidence, entry, hash: pdfOf(entry), key };
     })),
     ...report.suggestions.filter(suggestion => suggestion.task === task.id).map(suggestion => {
-      const { entry, title } = titleOf(suggestion.key);
-      return { id: suggestion.id, verdict: 'suggested' as const, sentence: suggestion.sentence, place: `${suggestion.file}:${suggestion.line}`, work: title, note: suggestion.note, evidence: suggestion.evidence, entry, hash: suggestion.pdf, key: suggestion.key, suggestion: suggestion.id };
+      const { entry, title } = suggestion.workId ? { entry: '', title: suggestion.key } : titleOf(suggestion.key);
+      return { id: suggestion.id, verdict: 'suggested' as const, sentence: suggestion.sentence, place: `${suggestion.file}:${suggestion.line}`, work: title, note: suggestion.note, evidence: suggestion.evidence, entry, hash: suggestion.pdf, key: suggestion.key, suggestion };
     }),
   ].sort((a, b) => RANK[a.verdict] - RANK[b.verdict]);
-  const look = rows.filter(row => row.verdict !== 'supported' && row.verdict !== 'suggested'), could = rows.filter(row => row.verdict === 'suggested'), held = rows.filter(row => row.verdict === 'supported');
+  const look = rows.filter(row => row.stale || row.verdict !== 'supported' && row.verdict !== 'suggested'), could = rows.filter(row => row.verdict === 'suggested'), held = rows.filter(row => !row.stale && row.verdict === 'supported');
   // The model as its agent names it, never its internal id.
   const named = agents.find(option => option.value === task.agent)?.runtime?.models.find(item => item.id === task.model);
   const model = (state?.model ? formatModelSlug(state.model) : undefined) || (named ? formatModelDisplayName(named) : undefined) || (task.agent ? agents.find(option => option.value === task.agent)?.label : undefined) || t('Quick model');
-  const dismiss = (row: Row) => void load<LibraryReport>(row.suggestion ? `/projects/${task.projectId}/citations/suggestions/dismiss?online=0` : `/projects/${task.projectId}/citations/forget?online=0`, row.suggestion ? { id: row.suggestion } : { id: row.id.split('|')[0], key: row.key }).then(setReport);
+  const dismiss = (row: Row) => void load<LibraryReport>(row.suggestion ? `/projects/${task.projectId}/citations/suggestions/dismiss?online=0` : `/projects/${task.projectId}/citations/forget?online=0`, row.suggestion ? { id: row.suggestion.id } : { id: row.id.split('|')[0], key: row.key })
+    .then(() => setRevision(n => n + 1), e => setError(e.message));
+  const canRerun = report && canCheckCitations(report);
   const summary = [look.length ? tn(look.length, '{n} to look at', '{n} to look at') : '', could.length ? tn(could.length, '{n} could cite', '{n} could cite') : '', held.length ? tn(held.length, '{n} supported', '{n} supported') : ''].filter(Boolean);
   return <section className="citation-check-view" aria-labelledby={`check-${task.id}`}>
     <header className="citation-check-head">
@@ -86,7 +93,7 @@ export function CitationCheckView({ task, load, agents, lead, onOpen, onCite, re
           onSelect={(agent, selected) => setChoice({ agent, model: selected || null, effort: null })} onChange={change => { if (change.effort !== undefined) setChoice(current => current && ({ ...current, effort: change.effort || null })); }}/>}
         {running
           ? <button type="button" className="button secondary compact" disabled={busy || state?.stopping} onClick={() => void act('stop')}><Icon name="stop" size={14}/>{t('Stop')}</button>
-          : <button type="button" className="button secondary compact" disabled={busy} onClick={() => void act('rerun', choice ?? {})}><Icon name="refresh" size={14}/>{t('Check again')}</button>}
+          : <button type="button" className="button secondary compact" disabled={busy || !canRerun} onClick={() => void act('rerun', choice ?? {})}><Icon name="refresh" size={14}/>{t('Check again')}</button>}
       </div>
       {running && state?.total ? <progress className="citation-check-progress" value={state.done} max={state.total} aria-label={t('Progress')}/> : null}
     </header>
@@ -94,10 +101,9 @@ export function CitationCheckView({ task, load, agents, lead, onOpen, onCite, re
     <div className="citation-check-body">
       {(running || state?.output) && <ModelOutput text={state?.output ?? ''} running={running}/>}
       {!rows.length && !running ? <p className="library-empty">{t('Nothing found to check: the library needs the PDFs of the works the paper cites.')}</p> : null}
-      {look.length > 0 && <CheckRows title={t('To look at')} rows={look} open onOpen={onOpen} onDismiss={dismiss}/>}
-      {could.length > 0 && <CheckRows title={t('Could cite')} rows={could} open={!look.length} onOpen={onOpen} onDismiss={dismiss}
-        onCite={report ? id => { const suggestion = report.suggestions.find(item => item.id === id); if (suggestion) onCite(suggestion); } : undefined}/>}
-      {held.length > 0 && <CheckRows title={t('Supported')} rows={held} onOpen={onOpen}/>}
+      {look.length > 0 && <CheckRows title={t('To look at')} rows={look} open onOpen={onOpen} onDismiss={dismiss} withdraw={withdraw}/>}
+      {could.length > 0 && <CheckRows title={t('Could cite')} rows={could} open={!look.length} onOpen={onOpen} onDismiss={dismiss} onCite={onCite}/>}
+      {held.length > 0 && <CheckRows title={t('Supported')} rows={held} onOpen={onOpen} withdraw={withdraw}/>}
     </div>
   </section>;
 }
@@ -115,24 +121,26 @@ function ModelOutput({ text, running }: { text: string; running: boolean }) {
   </details>;
 }
 
-function CheckRows({ title, rows, open, onOpen, onCite, onDismiss }: { title: string; rows: Row[]; open?: boolean; onOpen: (target: { entry: string; hash: string; key: string }, evidence?: CitationEvidence) => void; onCite?: (id: string) => void; onDismiss?: (row: Row) => void }) {
+function CheckRows({ title, rows, open, onOpen, onCite, onDismiss, withdraw }: { title: string; rows: Row[]; open?: boolean; onOpen: OpenEvidence; onCite?: CiteSuggestion; onDismiss?: (row: Row) => void; withdraw?: Withdraw }) {
   return <section className="citation-check-group">
     <h3>{title}<span className="count">{rows.length}</span></h3>
     <ol>{rows.map((row, index) => <li key={row.id} data-verdict={row.verdict}>
       <details open={open && index === 0}>
         <summary>
-          <VerdictLabel verdict={row.verdict}/>
+          {row.stale ? <span className="library-verdict">{t('Earlier PDF')}</span> : <VerdictLabel verdict={row.verdict}/>}
           <span className="citation-check-sentence">{row.sentence}</span>
           <code>{row.place}</code>
         </summary>
         <div className="citation-check-detail">
           <p className="citation-check-work">{row.work}</p>
+          {row.suggestion?.workId && <p className="citation-check-note">{t('Not yet in this paper’s bibliography.')}</p>}
           {row.note && <p className="citation-check-note">{row.note}</p>}
-          {row.evidence.map((item, i) => <button key={i} type="button" className="library-evidence" disabled={!row.hash} onClick={() => onOpen({ entry: row.entry, hash: row.hash, key: row.key }, item)}>
-            <q>{item.quote}</q><span className="library-evidence-page">{t('p. {page}', { page: item.page })}</span>
+          {row.evidence.map((item, i) => <button key={i} type="button" className="library-evidence" disabled={!row.hash || row.stale} onClick={() => onOpen({ entry: row.entry, hash: row.hash, key: row.key, workId: row.suggestion?.workId }, item)}>
+            <EvidenceText item={item}/>
           </button>)}
-          {(onCite || onDismiss) && <div className="citation-check-row-actions">
-            {row.suggestion && onCite && <button type="button" className="button secondary compact" onClick={() => onCite(row.suggestion!)}>{t('Ask an agent to cite it')}</button>}
+          {row.author ? <div className="citation-check-row-actions"><AuthorEvidence id={row.author} citeKey={row.key} withdraw={withdraw} stale={row.stale}
+            choose={row.hash ? () => onOpen({ entry: row.entry, hash: row.hash, key: row.key }) : undefined}/></div> : (onCite || onDismiss) && <div className="citation-check-row-actions">
+            {row.suggestion && onCite && <CiteButton suggestion={row.suggestion} cite={onCite}/>}
             {onDismiss && <button type="button" className="button ghost compact" onClick={() => onDismiss(row)}>{t('Dismiss')}</button>}
           </div>}
         </div>

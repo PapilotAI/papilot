@@ -3,7 +3,7 @@
 // citation in reading order; a sentence citing nothing that a library work
 // supports shows a dashed segment. The card gives verdicts and quotes, closes
 // with Escape or a click outside, and a quote opens the cited work's PDF at
-// its lines in the Library. There, the other way round, the passage the
+// its lines in References. There, the other way round, the passage the
 // paper relies on has its own bar, whose card goes back to the paper's
 // sentence. A suggestion becomes a task draft, or is dismissed. Desktop and
 // phone widths.
@@ -21,7 +21,7 @@ await server.listen({ host: '127.0.0.1', port: 0 });
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const words = JSON.parse(fs.readFileSync('tests/fixtures/outline-words.json', 'utf8'));
 const pdf = fs.readFileSync('tests/fixtures/outline.pdf');
-// A citation check of the paper, shown in it: only then does the PDF read its marks.
+// A citation check of the paper, shown in it alongside the author's evidence.
 const check = { id: 'check-task-000000001', projectId: 'paper', name: 'c-check', title: 'Check citations', titleSource: 'prompt', instructions: '', mode: 'citations', citationCheck: { kind: 'citations', show: true, state: null }, worktree: '', threadId: null, turnId: null, model: null, status: 'idle', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
 const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [check], requests: [], runtime: { connected: true, authenticated: true, models: [] } };
 const manuscript = { annotations: [], git: { branch: 'main', files: [] }, build: { status: 'ready', key: 'pdf', current: true } };
@@ -42,20 +42,27 @@ const entry = key => ({ id: `refs.bib#${key}`, file: 'refs.bib', key, type: 'art
 const report = () => ({
   bibs: ['refs.bib'], absent: [], missing: [], duplicates: [], similar: [], all_cited: false, checks: {}, pending: 0, confirmed: {}, quickCheck: null, autoCheck: false,
   entries: [entry('knuth'), entry('wadler')],
-  library: { pending: 0, entries: { 'refs.bib#knuth': { pdf: { hash, source: 'author', pages: 1, text: 'ready' }, find: null, landing: null }, 'refs.bib#wadler': { pdf: { hash, source: 'author', pages: 1, text: 'ready' }, find: null, landing: null } } },
+  library: { pending: 0, entries: { 'refs.bib#knuth': { workId: 'knuth', pdf: { hash, source: 'author', pages: 1, text: 'ready' }, find: null, landing: null }, 'refs.bib#wadler': { workId: 'wadler', pdf: { hash, source: 'author', pages: 1, text: 'ready' }, find: null, landing: null } } },
   citations: marks.filter(mark => !mark.suggestion).map(mark => ({ id: mark.id, keys: mark.findings.map(item => item.key), file: mark.file, line: mark.line, section: null, sentence: mark.sentence, findings: Object.fromEntries(mark.findings.map(item => [item.key, item])) })),
-  suggestions: marks.some(mark => mark.suggestion) ? [suggestion] : [],
+  suggestions: marks.flatMap(mark => mark.suggestion ?? []),
 });
 const errors = [], dismissed = [], evidenceKeys = [];
 async function run(viewport, name) {
   reset();
   const phone = viewport.width < 600, page = await browser.newPage({ locale: 'en-US', viewport, hasTouch: phone, isMobile: phone });
+  const writes = [], removed = [];
+  let reportReads = 0;
+  const state = structuredClone(snapshot);
+  if (phone) {
+    Object.assign(marks[2].suggestion, { key: 'new2026', workId: 'new', entry: '', title: '段落布局 · Optimal line breaks in complex paragraphs' });
+    await page.emulateMedia({ colorScheme: 'dark' });
+  }
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => { localStorage.setItem('papilot:task', ''); localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); });
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
     if (url.pathname === '/api/runtime/requirements') return json(readyRequirements);
-    if (url.pathname === '/api/state') return json(snapshot);
+    if (url.pathname === '/api/state') return json(state);
     if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (url.pathname.endsWith('/updates')) return json({ currentVersion: 'test', phase: 'idle', canUpdate: false });
     if (url.pathname.endsWith('/indirect-changes')) return json({ indirectChanges: false });
@@ -68,8 +75,29 @@ async function run(viewport, name) {
     if (url.pathname.endsWith('/manuscript/evidence')) { evidenceKeys.push(url.searchParams.get('key')); return json({ key: url.searchParams.get('key'), marks, running: false }); }
     if (url.pathname.endsWith('/manuscript/words')) return json(words[Number(url.searchParams.get('page'))]);
     if (url.pathname.endsWith('/citations/suggestions/dismiss')) { dismissed.push(route.request().postDataJSON().id); marks = marks.filter(mark => !mark.suggestion); return json(report()); }
-    if (url.pathname.endsWith('/library')) return json(report());
-    if (url.pathname.endsWith('/manuscript.pdf') || url.pathname.includes('/library/pdfs/')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
+    if (url.pathname.endsWith('/notes')) return json({ notes: [] });
+    if (url.pathname === '/api/library/works/new/bibliography') {
+      if (route.request().method() === 'GET') return json({ projectId: 'paper', files: ['first.bib', 'second.bib'], existing: [], key: 'new2026', bibtex: '' });
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 409, json: { error: 'The bibliography changed.' } });
+      return json({ projectId: 'paper', file: 'first.bib', key: 'actual2026', workId: 'new', added: true });
+    }
+    if (url.pathname === '/api/projects/paper/citations/evidence') {
+      removed.push([route.request().method(), url.searchParams.get('id'), url.searchParams.get('key')]);
+      marks = marks.filter(mark => mark.id !== 's1');
+      return json({});
+    }
+    if (url.pathname === '/api/library/works') return json({ works: [], total: 0, nextCursor: null, unavailable: [] });
+    if (url.pathname.endsWith('/read')) return json({});
+    if (url.pathname.startsWith('/api/library/works/') && !url.pathname.includes('/pdfs/')) {
+      const id = url.pathname.split('/').at(-1);
+      return json({ id, title: id === 'new' ? 'Optimal line breaks' : entry(id).fields[0].value,
+        type: 'article', authors: [], fields: {}, createdAt: 1, updatedAt: 1, source: { kind: 'bibtex' },
+        pdf: { hash, source: 'author', pages: 1, text: 'ready' }, notes: 0, tags: [], collections: [],
+        citedBy: [], collectedFor: [], trashedAt: null, lastRead: null });
+    }
+    if (url.pathname.endsWith('/library')) { reportReads++; return json(report()); }
+    if (url.pathname.endsWith('/manuscript.pdf') || url.pathname.includes('/pdfs/')) return route.fulfill({ contentType: 'application/pdf', body: pdf });
     return json({});
   });
   const press = locator => phone ? locator.tap() : locator.click();
@@ -107,9 +135,23 @@ async function run(viewport, name) {
   await press(suggested);
   await expect(card.locator('.evidence-verdict')).toHaveText('Could cite', { useInnerText: true });
   await page.screenshot({ path: `test-results/evidence-suggestion-${name}.png`, animations: 'disabled' });
-  await press(card.getByRole('button', { name: 'Ask an agent to cite it' }));
-  await page.waitForFunction(() => (localStorage.getItem('papilot:new-task') || '').includes('Cite knuth'));
-  assert.match(await page.evaluate(() => localStorage.getItem('papilot:new-task')), /main\.tex:9[\s\S]*Paragraphs are broken into lines optimally\.[\s\S]*page 1: “TeX breaks paragraphs/);
+  const accept = card.getByRole('button', { name: /ask an agent to cite it/i });
+  const readsBefore = reportReads;
+  marks[2].suggestion.line = 19;
+  if (phone) {
+    await expect(card).toContainText('Not yet in this paper’s bibliography.');
+    await press(accept);
+    await expect(card.getByRole('alert')).toHaveText('The bibliography changed.');
+    assert.equal(await page.evaluate(() => localStorage.getItem('papilot:new-task')), null);
+  }
+  await press(accept);
+  await page.waitForFunction(key => (localStorage.getItem('papilot:new-task') || '').includes('Cite ' + key), phone ? 'actual2026' : 'knuth');
+  if (phone) {
+    assert.deepEqual(writes, Array(2).fill({ projectId: 'paper', file: 'first.bib', key: 'new2026', suggestion: { id: 'u1', pdf: hash } }));
+    assert.ok((await page.evaluate(() => localStorage.getItem('papilot:new-task'))).includes('actual2026 in first.bib'));
+  }
+  assert.ok(reportReads >= readsBefore + (phone ? 2 : 1));
+  assert.match(await page.evaluate(() => localStorage.getItem('papilot:new-task')), /main\.tex:19[\s\S]*Paragraphs are broken into lines optimally\.[\s\S]*page 1: “TeX breaks paragraphs/);
   await page.evaluate(() => localStorage.removeItem('papilot:new-task'));
   // The draft opens beside the paper; on a phone it takes the screen, and PDF goes back.
   if (phone) await press(page.getByRole('radio', { name: 'PDF' }).or(page.getByRole('tab', { name: 'PDF' })).or(page.getByRole('button', { name: 'PDF', exact: true })).first());
@@ -120,7 +162,8 @@ async function run(viewport, name) {
   // A quote opens the cited work at its lines; there the passage has its own bar.
   await press(page.locator('.manuscript .evidence-tag').first());
   await press(card.locator('.evidence-quote').first());
-  await expect(page.getByRole('button', { name: 'Back to the library' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back to References' })).toBeVisible();
+  await expect(page.locator('.library-tabs')).toHaveCount(0);
   await expect(page.locator('.library-reader .source-mark').first()).toBeVisible();
   const source = page.locator('.library-reader .evidence-tag');
   await expect(source).toHaveCount(1);
@@ -137,10 +180,49 @@ async function run(viewport, name) {
   await page.keyboard.press('Escape');
   await expect(page.locator('.manuscript .evidence-card')).toHaveCount(0);
   const reads = evidenceKeys.length;
+  marks[0].findings[0].author = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect.poll(() => evidenceKeys.length).toBeGreaterThan(reads);
   await page.waitForTimeout(300);
   await expect(page.locator('.manuscript .evidence-card')).toHaveCount(0);
+  await press(tags.first());
+  await expect(card).toContainText('Your evidence');
+  await page.screenshot({ path: `test-results/evidence-author-${name}.png`, animations: 'disabled' });
+  await press(card.getByRole('button', { name: 'Remove evidence' }));
+  await expect(card.getByText('Your evidence')).toHaveCount(0);
+  assert.deepEqual(removed, [['DELETE', 's1', 'knuth']]);
+  // The workspace receives a snapshot after another client changes Show.
+  // No focus event, build change or active run should be needed.
+  reset();
+  marks[0].id = 'new-author-sentence';
+  marks[0].findings[0].author = true;
+  Object.assign(marks[2].suggestion, { workId: 'new', entry: '', title: 'Optimal line breaks' });
+  const all = marks;
+  for (const show of [false, true]) {
+    state.tasks[0].citationCheck.show = show;
+    marks = show ? all : [all[0]];
+    await page.waitForResponse(res => new URL(res.url()).pathname === '/api/state');
+    await expect(tags).toHaveCount(show ? 2 : 1);
+    await expect(tags.last().locator('span')).toHaveCount(show ? 3 : 1);
+    if (!show) {
+      await press(tags.first());
+      await expect(card).toContainText('Your evidence');
+      await page.screenshot({ path: `test-results/only-author-${name}.png`, animations: 'disabled' });
+      await page.keyboard.press('Escape');
+    }
+  }
+  // An uncited work with a proposed key matching a cited entry uses its
+  // own PDF in the same paper reader, without disturbing Library tabs.
+  await press(tags.first());
+  await press(card.locator('.evidence-quote').first());
+  await expect(page.locator('.library-reader .source-mark').first()).toBeVisible();
+  await expect(page.locator('.library-tabs')).toHaveCount(0);
+  if (!phone) {
+    await page.locator('.library-reader').getByRole('tab', { name: 'Info', exact: true }).click();
+    await expect(page.locator('.reading-item .item-heading')).toContainText('Optimal line breaks');
+  }
+  await press(page.getByRole('button', { name: 'Back to References' }));
+  await expect(page.locator('.library-reader')).toHaveCount(0);
   await page.close();
 }
 try {

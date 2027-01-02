@@ -30,11 +30,19 @@ import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteR
 import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, invalidateRoundInfo, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
-import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary, type ReferenceCheckerLike } from './references.ts';
+import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary, verifySuggestion, type ReferenceCheckerLike } from './references.ts';
 import { QuickCitationChecks } from './citation-check.ts';
+import { authorEvidence } from './citations.ts';
+import type { CitationEvidenceAdd } from '../shared.ts';
 import { evidenceMarks, pdfText, suggestionMarks } from './evidence-marks.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
 import type { Library } from './library.ts';
+import { LibraryIndex } from './library-index.ts';
+import type { LibraryPapers } from './library-works.ts';
+import { registerLibraryWorkRoutes } from './library-routes.ts';
+import { registerLibraryAdditions, MAX_IMPORT_PDF_BYTES } from './library-additions.ts';
+import { libraryFileError, registerBibliographyRoutes } from './library-bibliography.ts';
+import { registerLibraryNoteRoutes } from './library-notes.ts';
 import { plain } from '../../engine/src/core/verify.ts';
 import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync, ignoredPaths, worktreeSyncStamp } from './manuscript.ts';
 import { PaperWatch } from './paper-watch.ts';
@@ -310,18 +318,67 @@ export async function buildApp(options: AppOptions) {
   workspace.resolveReviewPdf = (task, snapshot) => resolveReviewPdf(store, manuscripts, task, snapshot);
   workspace.sourcePages = (task, file, lines) => manuscripts.sourcePages(task.projectId, file, lines, taskDocument(task));
   workspace.paperBuild = task => manuscripts.paperBuild(task.projectId, taskDocument(task));
-  // One literature library serves every paper; agents read the PDFs of the
-  // works their paper cites.
-  const papers = () => options.library ?? library();
+  // Only read tools can widen their scope beyond this paper's bibliography.
+  const papers = () => {
+    const shelf = options.library ?? library();
+    shelf.imports.current = currentLibrary;
+    return shelf;
+  };
+  const selectedWork = (current: LibraryPapers, projectId: string, key: string) =>
+    [...current.cited].find(([, items]) => items.some(item => item.id === projectId && item.keys.includes(key)))?.[0] ?? papers().works.live(key);
   const paperLibraryAccess: LibraryAccess = {
-    works: async projectId => {
+    works: async (projectId, scope, filter) => {
+      if (scope === 'all') {
+        const shelf = papers(), current = await currentLibrary();
+        const selected = filter && selectedWork(current, projectId, filter);
+        if (!selected) throw agentToolError('Unknown work. Use library_list with scope all.');
+        const work = shelf.works.get(selected, current), hash = work.pdf?.hash;
+        const keys = work.citedBy.find(item => item.id === projectId)?.keys;
+        const key = filter && keys?.includes(filter) ? filter : keys?.[0];
+        return [{ key: key ?? work.id, workId: work.id, cited: !!key, title: work.title, authors: work.authors.join('; '),
+          year: String(work.year ?? ''), pdf: !!hash, pdfHash: hash ?? null, pages: work.pdf?.pages ?? null,
+          lines: async () => {
+            if (!hash) return null;
+            const snapshot = await shelf.text(hash);
+            return shelf.search.current(work.id, hash) ? snapshot : null;
+          } }];
+      }
       const { entries } = await libraryInputs(store.project(projectId).path, false), shelf = papers();
       return entries.map(input => {
         const found = shelf.pdfOf(input), field = (name: string) => plain(input.fields[name] ?? '');
         const names = field('author').split(/\s+and\s+/).filter(Boolean);
-        return { key: input.key, title: field('title'), authors: names.length > 3 ? `${names.slice(0, 3).join('; ')} et al.` : names.join('; '), year: field('year') || field('date').slice(0, 4),
-          pdf: Boolean(found), pdfHash: found?.hash ?? null, pages: found?.pdf.pages ?? null, lines: () => found ? shelf.text(found.hash) : Promise.resolve(null) };
+        return { key: input.key, entryId: input.id, workId: shelf.works.match(input), title: field('title'), authors: names.length > 3 ? `${names.slice(0, 3).join('; ')} et al.` : names.join('; '), year: field('year') || field('date').slice(0, 4),
+          pdf: Boolean(found), pdfHash: found?.hash ?? null, pages: found?.pdf.pages ?? null, lines: async () => {
+            if (!found) return null;
+            const snapshot = await shelf.text(found.hash);
+            return shelf.pdfOf(input)?.hash === found.hash ? snapshot : null;
+          } };
       });
+    },
+    list: async (projectId, cursor) => papers().search.list(projectId, await currentLibrary(), cursor),
+    notes: async (projectId, all, key, cursor) => papers().search.notes(projectId, await currentLibrary(), all, key, cursor),
+    search: async (projectId, q, cursor, key) => {
+      const shelf = papers(), current = await currentLibrary();
+      const workId = key && selectedWork(current, projectId, key);
+      if (key && !workId) throw agentToolError('Unknown work. Use library_list with scope all.');
+      const page = await shelf.search.find({ q, cursor, workId, agent: true }, current);
+      const matches = [];
+      // Include the resolved metadata in the budget. A long author list
+      // need not displace the passage, and the work ID still identifies it.
+      let size = 0;
+      for (const { workId, marks, resume, ...match } of page.matches) {
+        const keys = current.cited.get(workId)?.find(item => item.id === projectId)?.keys;
+        const item = { ...match, workId, key: key && keys?.includes(key) ? key : keys?.[0] ?? null, cited: !!keys?.length };
+        if (JSON.stringify(item).length > 7000) {
+          item.authors = [];
+          item.title = item.title.slice(0, 160);
+          if (JSON.stringify(item).length > 7000) item.key = null;
+        }
+        size += JSON.stringify(item).length + 1;
+        if (matches.length && size > 7000) { page.nextCursor = resume!; break; }
+        matches.push(item);
+      }
+      return { ...page, matches };
     },
     // A PDF an agent found goes to the entry, checked like any copy found by DOI or title.
     add: async (projectId, key, url) => {
@@ -348,7 +405,8 @@ export async function buildApp(options: AppOptions) {
   workspace.paperTools = paperTools.call;
   // Default 4 MiB cap protects buffered JSON routes from unbounded RAM growth;
   // larger JSON endpoints set explicit per-route limits and file uploads stream.
-  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024 });
+  // A 1,000-character search URL can use 12 KB before the request headers.
+  const app = Fastify({ logger: false, bodyLimit: 4 * 1024 * 1024, http: { maxHeaderSize: 32 * 1024 } });
   if (!options.library) app.addHook('onClose', async () => { await stopLibrary(); });
   if (ownsOverleaf) app.addHook('onClose', async () => { await overleaf.stop(); });
   const buildSettingsChanged = (projectId: string) => changes.buildSettingsChanged(projectId);
@@ -366,7 +424,7 @@ export async function buildApp(options: AppOptions) {
   app.addHook('preHandler', async request => {
     const resource = request.routeOptions.config.resource, params = request.params as Record<string, string>;
     if (!resource) return;
-    const id = 'project' in resource ? (resource.from === 'body' ? request.body as Record<string, string> : params)?.[resource.project]
+    const id = 'project' in resource ? (resource.from ? request[resource.from] as Record<string, string> : params)?.[resource.project]
       : 'task' in resource ? store.taskProject(params[resource.task])
       : store.taskProject(workspace.requests.get(params[resource.request])?.taskId || '');
     if (id) projectRequests.set(request, workspace.enterProjectRequest(id));
@@ -427,7 +485,9 @@ export async function buildApp(options: AppOptions) {
   });
   app.addHook('onError', async request => { projectRequests.get(request)?.(); });
   await app.register(compress);
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
+    const fileError = libraryFileError(request, error, () => store.projects());
+    if (fileError) return reply.code(400).send({ error: fileError });
     const { message, statusCode, code, errorValues } = error as Error & { statusCode?: number; code?: string; errorValues?: Record<string, string | number> };
     reply.code(statusCode || 400).send({ error: message, ...(typeof code === 'string' && code ? { code } : {}), ...(errorValues && { errorValues }) });
   });
@@ -1901,32 +1961,54 @@ export async function buildApp(options: AppOptions) {
     paperWatch.observed(id);
     return gitStatus(root);
   });
+  const libraryIndex = new LibraryIndex(project => manuscripts.citationBuild(project.id, project.path));
+  const currentLibrary = async (verify = false) => {
+    const shelf = papers();
+    const current = await libraryIndex.current(store.projects(), shelf.works, options.referenceChecker, verify);
+    shelf.search.warm();
+    return current;
+  };
+  app.addHook('onClose', async () => libraryIndex.stop());
+  registerLibraryWorkRoutes(app, papers, currentLibrary);
+  registerLibraryAdditions(app, papers, currentLibrary, options.library?.dir ?? path.join(DATA, 'library'));
+  registerBibliographyRoutes(app, papers, currentLibrary, () => store.projects(), verifySuggestion);
+  registerLibraryNoteRoutes(app, papers);
+  app.get<{ Querystring: { q?: string; projectId?: string; cursor?: string } }>('/api/library/search', async request => {
+    const { q = '', projectId, cursor } = request.query;
+    if (typeof q !== 'string' || (projectId !== undefined && (typeof projectId !== 'string' || !projectId)) ||
+      (cursor !== undefined && typeof cursor !== 'string')) throw Object.assign(new Error('Invalid library query.'), { statusCode: 400 });
+    if ([...q].length > 1000) throw Object.assign(new Error('Search for up to 1,000 characters at a time.'), { statusCode: 400 });
+    if (projectId) store.project(projectId);
+    return papers().search.find({ q, projectId, cursor }, await currentLibrary());
+  });
+
   // The paper's library: every bibliography entry, its problems, its online
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
   // used unless the author turned that off in Settings.
   type LibraryQuery = { online?: string; retry?: string; poll?: string };
-  const libraryOptions = (query: LibraryQuery) => ({ online: query.online === '1', zotero: papers().useZotero(), start: false, retry: query.retry === '1', poll: query.poll === '1', checker: options.referenceChecker });
+  const libraryOptions = (query: LibraryQuery, projectId: string) => ({ projectId, online: query.online === '1', zotero: papers().useZotero(), start: false, retry: query.retry === '1', poll: query.poll === '1', checker: options.referenceChecker });
   // The Zotero libraries PDFs come from, for every paper: the one on this
   // host and the author's account, whose API key never leaves the server.
-  app.get<{ Querystring: { sync?: string } }>('/api/library/zotero', request => papers().zoteroStatus(request.query.sync === '1'));
+  app.get<{ Querystring: { sync?: string } }>('/api/library/zotero', request => papers().zoteroSettings(request.query.sync === '1'));
+  app.put('/api/library/zotero/import', request => papers().zoteroSettings(false, request.body ?? null));
   app.post('/api/library/zotero/account', async request => {
     const key = (request.body as { key?: unknown } | null)?.key;
     if (typeof key !== 'string') throw Object.assign(new Error('Zotero does not accept this key. Check it and try again.'), { statusCode: 400 });
     await papers().connectZotero(key);
-    return papers().zoteroStatus();
+    return papers().zoteroSettings();
   });
-  app.post('/api/library/zotero/account/remove', () => { papers().disconnectZotero(); return papers().zoteroStatus(); });
+  app.post('/api/library/zotero/account/remove', () => { papers().disconnectZotero(); return papers().zoteroSettings(); });
   app.post('/api/library/zotero/location', request => {
     const dataDir = (request.body as { dataDir?: unknown } | null)?.dataDir;
     if (dataDir !== null && (typeof dataDir !== 'string' || !dataDir.trim())) throw Object.assign(new Error('Choose Zotero\'s data directory, the folder with zotero.sqlite and storage.'), { statusCode: 400 });
     papers().setZoteroDir(dataDir);
-    return papers().zoteroStatus();
+    return papers().zoteroSettings();
   });
   app.post('/api/library/zotero/use', request => {
     const use = (request.body as { use?: unknown } | null)?.use;
     if (typeof use !== 'boolean') throw Object.assign(new Error('Choose whether to use PDFs from Zotero.'), { statusCode: 400 });
     papers().setUseZotero(use);
-    return papers().zoteroStatus();
+    return papers().zoteroSettings();
   });
   // OpenAlex API key and daily budget, kept on the server for higher lookup
   // limits and OpenAlex Content API cached open-access PDFs.
@@ -1980,7 +2062,9 @@ export async function buildApp(options: AppOptions) {
   });
   app.get<{ Params: { id: string }; Querystring: LibraryQuery }>('/api/projects/:id/library', project(), async request => {
     const root = store.project(request.params.id).path;
-    return libraryReport(root, libraryOptions(request.query), papers());
+    const report = await libraryReport(root, libraryOptions(request.query, request.params.id), papers());
+    papers().search.warm();
+    return report;
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/library/find', project(), async request => {
     const raw = request.body;
@@ -2004,22 +2088,25 @@ export async function buildApp(options: AppOptions) {
     const retry = body.retry === true;
     const online = body.online ?? true;
     const root = store.project(request.params.id).path;
-    return libraryReport(root, { online, zotero: papers().useZotero(), start: true, entry, retry, checker: options.referenceChecker }, papers());
+    return libraryReport(root, { projectId: request.params.id, online, zotero: papers().useZotero(), start: true, entry, retry, checker: options.referenceChecker }, papers());
   });
   // The checked citations of the paper's PDF named by key, as marks beside
   // their sentences. The PDF's lines are read once per build and kept; the
   // marks are worked out again only when the findings change.
   const evidence = new Map<string, { text: Promise<{ snapshot: ReviewSnapshot; text: ReturnType<typeof pdfText> }>; findings?: string; marks?: EvidenceMark[] }>();
   app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/evidence', project(), async request => {
-    const project = store.project(request.params.id), key = String(request.query.key || ''), shelf = papers();
-    // Only the checks the author chose to show in the paper.
+    const project = store.project(request.params.id), key = String(request.query.key || '');
     const checks = store.tasks().filter(item => item.projectId === project.id && item.mode === 'citations'), shown = new Set(checks.filter(item => item.citationCheck?.show).map(item => item.id));
     const running = checks.some(item => shown.has(item.id) && item.status === 'running');
+    // Every paper asks for marks. With no visible check or author evidence,
+    // skip the bibliography and PDF altogether.
+    if (!key || (!shown.size && !Object.values((await citationChecks(project.path)).all()).some(item => item.author))) return { key, marks: [], running };
+    const shelf = papers();
     const all = await citations(project.path, shelf), entries = all.entries;
-    const sentences = all.sentences.map(sentence => ({ ...sentence, findings: Object.fromEntries(Object.entries(sentence.findings).filter(([, finding]) => finding.task && shown.has(finding.task))) }));
+    const sentences = all.sentences.map(sentence => ({ ...sentence, findings: Object.fromEntries(Object.entries(sentence.findings).filter(([, finding]) => finding.author || (finding.task && shown.has(finding.task)))) }));
     const checked = sentences.filter(sentence => sentence.keys.some(item => sentence.findings[item] && !sentence.findings[item].stale));
-    const suggestions = (await currentSuggestions(project.path, all.uncited, key => { const input = entries.find(entry => entry.key === key); return (input && shelf.pdfOf(input)?.hash) ?? null; })).filter(item => item.task && shown.has(item.task));
-    if (!key || (!checked.length && !suggestions.length)) return { key, marks: [], running };
+    const suggestions = shown.size ? (await currentSuggestions(project.path, all.uncited, key => { const input = entries.find(entry => entry.key === key); return (input && shelf.pdfOf(input)?.hash) ?? null; }, shelf, entries)).filter(item => item.task && shown.has(item.task)) : [];
+    if (!checked.length && !suggestions.length) return { key, marks: [], running };
     const id = `${project.id}:${key}`;
     let cached = evidence.get(id);
     if (!cached) {
@@ -2028,9 +2115,10 @@ export async function buildApp(options: AppOptions) {
       for (const old of [...evidence.keys()].slice(0, -4)) evidence.delete(old);
       text.catch(() => { if (evidence.get(id)?.text === text) evidence.delete(id); });
     }
-    const { snapshot, text } = await cached.text, findings = JSON.stringify([checked.map(sentence => [sentence.id, sentence.findings]), suggestions.map(item => [item.id, item.key, item.checkedAt])]);
+    const { snapshot, text } = await cached.text, findings = JSON.stringify([checked.map(sentence => [sentence.id, sentence.findings]), suggestions.map(item => [item.id, item.key, item.workId, item.checkedAt])]);
     if (cached.findings !== findings) {
-      cached.marks = [...evidenceMarks(snapshot, sentences, entries, input => shelf.pdfOf(input)?.hash ?? null, text), ...suggestionMarks(snapshot, suggestions, entries, text)].sort((a, b) => a.page - b.page || a.rects[0][1] - b.rects[0][1]);
+      const suggested = suggestionMarks(snapshot, suggestions, entries, text, (id, hash) => shelf.search.current(id, hash)?.title);
+      cached.marks = [...evidenceMarks(snapshot, sentences, entries, input => shelf.pdfOf(input)?.hash ?? null, text), ...suggested].sort((a, b) => a.page - b.page || a.rects[0][1] - b.rects[0][1]);
       cached.findings = findings;
     }
     return { key, marks: cached.marks!, running };
@@ -2041,14 +2129,30 @@ export async function buildApp(options: AppOptions) {
     if (typeof id !== 'string' || !id) throw Object.assign(new Error('Choose a suggestion to dismiss.'), { statusCode: 400 });
     const root = store.project(request.params.id).path;
     (await citationSuggestions(root)).dismiss(id);
-    return libraryReport(root, libraryOptions(request.query), papers());
+    return libraryReport(root, libraryOptions(request.query, request.params.id), papers());
   });
   app.post<{ Params: { id: string }; Querystring: LibraryQuery }>('/api/projects/:id/references/confirm', project(), async request => {
     const b = request.body as any;
     if (typeof b?.id !== 'string' || typeof b?.confirmed !== 'boolean') throw new Error('Choose an entry to confirm.');
     const root = store.project(request.params.id).path;
     await confirmEntry(root, b.id, b.confirmed);
-    return libraryReport(root, libraryOptions(request.query), papers());
+    return libraryReport(root, libraryOptions(request.query, request.params.id), papers());
+  });
+  const evidenceUrl = '/api/projects/:id/citations/evidence';
+  const changeEvidence = async (projectId: string, record: CitationEvidenceAdd | Pick<CitationEvidenceAdd, 'id' | 'key'>) => {
+    const root = store.project(projectId).path, shelf = papers();
+    const position = 'noteId' in record ? await shelf.notes.locate(record.noteId, record.pdfHash) : undefined;
+    const { sentences, entries, checks } = await citations(root, shelf);
+    return authorEvidence(checks, sentences, entries, shelf, record, position);
+  };
+  app.post<{ Params: { id: string }; Body: CitationEvidenceAdd }>(evidenceUrl, project(), request => {
+    if (typeof request.body?.noteId !== 'string') throw Object.assign(new Error('Choose a reading note.'), { statusCode: 400 });
+    return changeEvidence(request.params.id, request.body);
+  });
+  app.delete<{ Params: { id: string }; Querystring: { id: string; key: string } }>(evidenceUrl, project(), async request => {
+    const { id, key } = request.query;
+    await changeEvidence(request.params.id, { id, key });
+    return { removed: true };
   });
   // A finding the author judges otherwise is forgotten; an agent can check again.
   app.post<{ Params: { id: string }; Querystring: LibraryQuery }>('/api/projects/:id/citations/forget', project(), async request => {
@@ -2056,7 +2160,7 @@ export async function buildApp(options: AppOptions) {
     if (typeof b?.id !== 'string' || typeof b?.key !== 'string') throw new Error('Choose a citation to forget.');
     const root = store.project(request.params.id).path;
     await forgetFinding(root, b.id, b.key, papers());
-    return libraryReport(root, libraryOptions(request.query), papers());
+    return libraryReport(root, libraryOptions(request.query, request.params.id), papers());
   });
   // A PDF the author adds, to the entry it is dropped on or to the one its
   // first pages name.
@@ -2098,9 +2202,11 @@ export async function buildApp(options: AppOptions) {
     let [work, line] = request.query.cursor ? String(request.query.cursor).split(':').map(Number) : [0, 0];
     if (!Number.isSafeInteger(work) || !Number.isSafeInteger(line) || work < 0 || line < 0) throw Object.assign(new Error('Search again.'), { statusCode: 400 });
     const matches: unknown[] = []; let size = 0;
+    const possible = await shelf.search.literal(query, works.map(work => work.hash));
     for (; work < works.length; work++, line = 0) {
+      if (!possible.has(works[work].hash)) continue;
       const snapshot = await shelf.text(works[work].hash);
-      if (!snapshot) continue;
+      if (!snapshot || shelf.pdfOf(works[work].input)?.hash !== works[work].hash) continue;
       const index = new Map(snapshot.lines.map((item, at) => [item.id, at]));
       const found = searchPaper(snapshot, query, line);
       for (const match of found.matches) {
@@ -2683,7 +2789,6 @@ export async function buildApp(options: AppOptions) {
     return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${pdfName(project.name, '-annotated')}"`).header('Cache-Control', 'no-store').send(Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength));
   });
   // Import standard ISO 32000 PDF annotations from an external or round-tripped PDF.
-  const MAX_IMPORT_PDF_BYTES = 50 * 1024 * 1024;
   const normalizeComment = (text: string) => text.replace(/\r\n?/g, '\n').trim();
   const sameRect = (a: [number, number, number, number], b: [number, number, number, number], tol = 0.005) =>
     Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol && Math.abs(a[3] - b[3]) <= tol;

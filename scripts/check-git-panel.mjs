@@ -79,6 +79,7 @@ await context.route('**/api/**', async route => {
     return json({ git });
   }
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw new Error('Unexpected Git panel request: ' + url.pathname);
 });
 const panel = page.getByRole('region', { name: 'Version Management', exact: true });

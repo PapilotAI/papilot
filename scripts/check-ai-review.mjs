@@ -72,6 +72,7 @@ await page.route('**/api/**', async route => {
     const task = { ...body, name: body.id, status: 'queued', createdAt: 2, updatedAt: 2, review: null };
     state.tasks.push(task); notes = notes.filter(item => !body.annotations?.includes(item.id)); return json(task);
   }
+  if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
   throw Error(`Unexpected request ${url.pathname}`);
 });
 try {

@@ -16,6 +16,12 @@ papilot service status          # inspect background service status (also restar
 - **Data locations**: the CLI stores its SQLite database, uploads and imported copies in `~/.papilot` (`%USERPROFILE%\.papilot` on Windows), separate from the desktop app's data folder (`~/Library/Application Support/Papilot` on macOS, `~/.config/Papilot` on Linux, `%APPDATA%\Papilot` on Windows, or `~/.local/share/papilot-desktop/data` inside WSL).
 - **Custom port or data directory**: pass `--port <number>` (`PAPILOT_PORT`) or `--data <folder>` (`PAPILOT_DATA`); run `papilot --help` for the full flag list.
 
+The `library` folder in your data directory holds work records, tags, collections and local PDF copies. Removing a paper leaves its works in the library. To back up these records, stop Papilot and include the entire `library` folder in your backup. Back up your papers and any PDFs stored by Zotero separately. You can leave out `search.sqlite`: Papilot builds this search index again.
+
+## Local Zotero library
+
+In **Settings → Library**, turn on **Use PDFs from Zotero** to match references to local PDFs. You can leave Zotero open. Papilot picks up saved items, attachments and Better BibTeX citation keys on the next lookup. If Zotero is still saving, Papilot keeps the previous results and tries again the next time you open the library. To bring in items, tags, collections and annotations as well, see [Import from Zotero](library.md#import-from-zotero).
+
 ## Activity statistics
 
 Open **Settings → Statistics** to inspect local activity across all papers or one paper over **7 days**, **30 days**, **90 days** or **All time**:

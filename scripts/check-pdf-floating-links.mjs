@@ -58,6 +58,7 @@ The second page must only open when its link is deliberately clicked.
         const note = { ...route.request().postDataJSON(), id: `note-${notes.length + 1}`, projectId: 'paper', source: null, createdAt: 1 };
         notes.push(note); return json(note);
       }
+      if (url.pathname.endsWith('/manuscript/evidence')) return route.fulfill({ json: { key: 'fixture', marks: [], running: false } });
       throw Error(`Unexpected fixture request ${url.pathname}`);
     });
     await page.goto(origin);

@@ -42,7 +42,7 @@ try {
     'docs/windows.md', 'docs/apt.md', 'docs/aur.md', 'docs/nix.md', 'docs/typeless.md',
     'docs/annotation-routing.md', 'docs/antigravity-usage.md', 'docs/agent-tools.md',
     'docs/paper-agent.md', 'docs/performance.md', 'docs/fine-grained-diff.md',
-    'docs/readme/README.zh-CN.md', 'desktop/README.md', 'i18n/README.md', '.github/workflows/release.yml', '.github/workflows/cdn.yml',
+    'docs/readme/README.zh-CN.md', 'desktop/README.md', 'desktop/zotero-link.ts', 'i18n/README.md', '.github/workflows/release.yml', '.github/workflows/cdn.yml',
     'README.md', 'CHANGELOG.md', '.github/CONTRIBUTING.md', 'engine/docs/reference.md',
     'src', 'desktop/browser/types.ts', 'public', 'i18n/config.json', 'i18n/languages.json',
     'package.json', 'index.html', 'vite.config.ts', 'LICENSE', 'engine/src', 'engine/package.json',
@@ -53,8 +53,9 @@ try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.cpSync(path.join(root, entry), target, { recursive: true });
   }
-  fs.symlinkSync(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), 'dir');
-  fs.symlinkSync(path.join(root, 'engine/node_modules'), path.join(fixture, 'engine/node_modules'), 'dir');
+  for (const modules of ['node_modules', 'engine/node_modules']) {
+    fs.symlinkSync(path.join(root, modules), path.join(fixture, modules), process.platform === 'win32' ? 'junction' : 'dir');
+  }
   const build = env => execFileSync(process.execPath, ['scripts/build-site.mjs'], { cwd: fixture, env: { ...process.env, ...Object.fromEntries(Object.keys(config).map(key => [key, ''])), ...env }, stdio: 'pipe' });
   build({});
   const privacy = fs.readFileSync(path.join(fixture, '_site/privacy/index.html'), 'utf8');
